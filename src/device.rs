@@ -118,6 +118,44 @@ impl<T: Transport> Device<T> {
 
         Ok(())
     }
+
+    pub fn write_memory(
+        &mut self,
+        data: &[u8],
+        address: u32,
+        memory_id: Option<u32>,
+    ) -> Result<()> {
+        // TODO: Check initialized
+
+        const COMMAND: CommandTag = CommandTag::WriteMemory;
+        let data_size = u32::try_from(data.len())?;
+
+        // RT500RM Figure 64. Protocol Sequence for WriteMemory Command
+
+        // Write command
+        let mut args: Vec<u32> = vec![address, data_size];
+        if let Some(memory_id) = memory_id {
+            args.push(memory_id)
+        }
+        self.send_command_has_data(COMMAND, &args)?;
+
+        // Read initial generic response
+        self.read_generic_response(COMMAND)
+            .context("Reading initial response")?;
+
+        // Write data loop
+        for chunk in data.chunks(self.max_packet_size) {
+            self.write_data_packet(chunk)?;
+        }
+
+        // Read final generic response
+        self.read_generic_response(COMMAND)
+            .context("Reading final response")?;
+
+        Ok(())
+    }
+
+    // TODO: read_memory()
 }
 
 // Internal functions
@@ -359,6 +397,14 @@ impl<T: Transport> Device<T> {
         self.read_ack()
     }
 
+    /// Sends a command, indicating a data phase, and reads the ACK.
+    fn send_command_has_data(&mut self, tag: CommandTag, params: &[u32]) -> Result<()> {
+        // TODO: This naming feels inconsistent
+        let flags: u8 = COMMAND_FLAG_HAS_DATA;
+        self.write_command_flags(tag, flags, params)?;
+        self.read_ack()
+    }
+
     /// Reads a response packet from the device and returns the "parameters".
     fn read_response_expect_data(
         &mut self,
@@ -460,6 +506,14 @@ impl<T: Transport> Device<T> {
 
         Ok(())
     }
+
+    /// Writes a data packet and reads the ACK.
+    fn write_data_packet(&mut self, data: &[u8]) -> Result<()> {
+        self.write_framing_packet(FramingPacketType::Data, data)?;
+        self.read_ack()
+    }
+
+    // TODO: read_data_packet
 }
 
 struct SyncPacket {
@@ -914,6 +968,43 @@ mod tests {
             .transport_mut()
             .assert_written(&EXPECTED_SET_PROP_COMMAND);
         device.transport_mut().assert_ack_written();
+
+        Ok(())
+    }
+
+    #[test]
+    fn write_memory_works() -> Result<()> {
+        // RT500RM Figure 64. Protocol Sequence for WriteMemory Command
+        const ADDRESS: u32 = 0x20000400;
+
+        const EXPECTED_WRITE_MEM_COMMAND: [u8; 22] = [
+            0x5a, 0xa4, 0x10, 0x00, 0xf6, 0x62, 0x04, 0x01, 0x00, 0x03, 0x00, 0x04, 0x00, 0x20,
+            0x10, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        ];
+
+        const GENERIC_RESPONSE: [u8; 18] = [
+            0x5a, 0xa4, 0x0c, 0x00, 0x23, 0x72, 0xa0, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00, 0x00,
+            0x04, 0x00, 0x00, 0x00,
+        ];
+
+        let mut device = Device::new(TestTransport::new());
+
+        device.transport_mut().push_ack(); // Ack the WriteMemory command
+        device.transport_mut().push_for_read(&GENERIC_RESPONSE); // Initial
+        device.transport_mut().push_ack(); // Ack the data packet
+        device.transport_mut().push_for_read(&GENERIC_RESPONSE); // Final
+
+        device.write_memory(&TEST_DATA, ADDRESS, Some(0x0))?;
+
+        device
+            .transport_mut()
+            .assert_written(&EXPECTED_WRITE_MEM_COMMAND);
+        device.transport_mut().assert_ack_written(); // Ack the initial generic response
+        device
+            .transport_mut()
+            .assert_written(&TEST_DATA_FRAMING_HEADER);
+        device.transport_mut().assert_written(&TEST_DATA);
+        device.transport_mut().assert_ack_written(); // Ack the final generic response
 
         Ok(())
     }
