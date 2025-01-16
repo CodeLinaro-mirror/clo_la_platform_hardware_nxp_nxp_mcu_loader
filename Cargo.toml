@@ -10,6 +10,7 @@ anyhow = "1.0"
 crc16 = "0.4"
 log = "0.4"
 num_enum = "0.7"
+spidev = "0.6"
 test-log = "0.2"
 
 [dev-dependencies]
