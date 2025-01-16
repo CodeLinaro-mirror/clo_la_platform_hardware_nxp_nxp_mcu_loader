@@ -34,6 +34,10 @@ struct SpiOpts {
     /// The frequency (in Hz) at which the SPI clock is to run.
     #[arg(long, short, default_value_t = 10000000)]
     speed: u32,
+
+    /// Optional IRQn pin connection, e.g.: "/dev/gpiochip0,13:PIO0_7"
+    #[arg(long, short)]
+    irq_pin: Option<GpioConnection>,
 }
 
 #[derive(Debug, Subcommand)]
@@ -87,6 +91,28 @@ fn run() -> Result<()> {
     let mut device = Device::new(transport);
 
     device.init().context("Device init")?;
+
+    if let Some(irq_pin) = args.spi_opts.irq_pin {
+        log::info!("Configuring IRQ pin: {}", irq_pin);
+
+        // Open the GPIO chip and get the line.
+        let mut chip = gpio_cdev::Chip::new(irq_pin.local.dev_path)?;
+        let irq_line = chip.get_line(irq_pin.local.line_num)?;
+
+        // TODO(jrreinhart): Consider adding a method on Device to configure this in the
+        // appropriate order.
+
+        // First, configure the MCU to use the IRQ Notifier Pin.
+        device
+            .set_irqn_pin(irq_pin.mcu.port, irq_pin.mcu.pin)
+            .context("Setting IRQ notifier pin")?;
+
+        // Then tell our SPI transport to respect it.
+        device.transport_mut().set_irq_line(&irq_line)?;
+
+        // Verify it works before going any further.
+        device.ping().context("Verifying irq line")?;
+    }
 
     match args.command {
         Commands::Ping => {
@@ -151,6 +177,109 @@ fn run() -> Result<()> {
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////
 // CLI Types
+
+/// A mapping between a GPIO chip + line on the local machine, and a GPIO port + pin on the MCU.
+#[derive(Clone, Debug)]
+struct GpioConnection {
+    local: GpioLine,
+    mcu: McuPin,
+}
+
+impl std::str::FromStr for GpioConnection {
+    type Err = anyhow::Error;
+
+    // Format: <GpioLine>:<McuPin>
+    // Example: "/dev/gpiochip0,13:PIO0_7"
+    fn from_str(s: &str) -> Result<Self> {
+        // Split on :
+        let (gpio_line_str, mcu_pin_str) =
+            s.split_once(':').ok_or(anyhow!("Missing ':' separator"))?;
+
+        Ok(GpioConnection {
+            local: GpioLine::from_str(gpio_line_str)?,
+            mcu: McuPin::from_str(mcu_pin_str)?,
+        })
+    }
+}
+
+impl std::fmt::Display for GpioConnection {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} -> {}", self.mcu, self.local)
+    }
+}
+
+// McuPin
+
+/// A specific GPIO port + pin on the MCU.
+#[derive(Clone, Debug)]
+struct McuPin {
+    port: u8,
+    pin: u8,
+}
+
+impl std::str::FromStr for McuPin {
+    type Err = anyhow::Error;
+
+    // Format: [PIO]x[.,_]y
+    // Equivalent examples: "0.18", "0_18", "PIO0_18"
+    fn from_str(mut s: &str) -> Result<Self> {
+        // Remove optional "PIO" prefix
+        s = s.strip_prefix("PIO").unwrap_or(s);
+
+        // Split on any of the allowed delimiters
+        let (port_str, pin_str) = s
+            .split_once(['.', '_'])
+            .ok_or(anyhow!("Missing separator"))?;
+
+        Ok(McuPin {
+            port: port_str
+                .parse()
+                .map_err(|_| anyhow!("Failed to parse port: \"{port_str}\""))?,
+            pin: pin_str
+                .parse()
+                .map_err(|_| anyhow!("Failed to parse pin: \"{pin_str}\""))?,
+        })
+    }
+}
+
+impl std::fmt::Display for McuPin {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "PIO{}_{}", self.port, self.pin)
+    }
+}
+
+// GpioLine
+
+/// A local GPIO line, identified by a /dev/gpiochip* path and a line number.
+#[derive(Clone, Debug)]
+struct GpioLine {
+    dev_path: std::path::PathBuf,
+    line_num: u32,
+}
+
+impl std::str::FromStr for GpioLine {
+    type Err = anyhow::Error;
+
+    // Format: <device-path>,<line-number>
+    // Example: /dev/gpiochip0,13
+    fn from_str(s: &str) -> Result<Self> {
+        // Split on ,
+        let (dev_path, line_str) = s.split_once(',').ok_or(anyhow!("Missing ',' separator"))?;
+
+        Ok(GpioLine {
+            dev_path: dev_path.into(),
+            line_num: line_str
+                .parse()
+                .map_err(|_| anyhow!("Failed to parse line number: \"{line_str}\""))?,
+        })
+    }
+}
+
+impl std::fmt::Display for GpioLine {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{},{}", self.dev_path.display(), self.line_num)
+    }
+}
 
 // Location
 
@@ -314,6 +443,75 @@ mod tests {
     fn location_address_relative_negative() -> Result<()> {
         let loc = Location::Relative(-1);
         assert_eq!(loc.address(0x80000)?, 0x7ffff);
+        Ok(())
+    }
+
+    // McuPin
+
+    #[test]
+    fn pin_from_str_missing_sep() -> Result<()> {
+        let error = McuPin::from_str("12").unwrap_err();
+        assert_eq!(error.root_cause().to_string(), "Missing separator");
+        Ok(())
+    }
+
+    #[test]
+    fn pin_from_str_period() -> Result<()> {
+        let pin = McuPin::from_str("1.2")?;
+        assert_eq!(pin.port, 1);
+        assert_eq!(pin.pin, 2);
+        Ok(())
+    }
+
+    #[test]
+    fn pin_from_str_underscore() -> Result<()> {
+        let pin = McuPin::from_str("1_2")?;
+        assert_eq!(pin.port, 1);
+        assert_eq!(pin.pin, 2);
+        Ok(())
+    }
+
+    #[test]
+    fn pin_from_str_pio_underscore() -> Result<()> {
+        let pin = McuPin::from_str("PIO1_2")?;
+        assert_eq!(pin.port, 1);
+        assert_eq!(pin.pin, 2);
+        Ok(())
+    }
+
+    // GpioLine
+
+    #[test]
+    fn gpio_line_from_str_missing_sep() -> Result<()> {
+        let error = GpioLine::from_str("/dev/foo").unwrap_err();
+        assert_eq!(error.root_cause().to_string(), "Missing ',' separator");
+        Ok(())
+    }
+
+    #[test]
+    fn gpio_line_from_str() -> Result<()> {
+        let line = GpioLine::from_str("/dev/gpiochip0,13")?;
+        assert_eq!(line.dev_path, std::path::Path::new("/dev/gpiochip0"));
+        assert_eq!(line.line_num, 13);
+        Ok(())
+    }
+
+    // GpioConnection
+
+    #[test]
+    fn gpio_connectionfrom_str_missing_sep() -> Result<()> {
+        let error = GpioConnection::from_str("/dev/gpiochip0,13,PIO_7").unwrap_err();
+        assert_eq!(error.root_cause().to_string(), "Missing ':' separator");
+        Ok(())
+    }
+
+    #[test]
+    fn gpio_connection_from_str() -> Result<()> {
+        let conn = GpioConnection::from_str("/dev/gpiochip0,13:PIO0_7")?;
+        assert_eq!(conn.local.dev_path, std::path::Path::new("/dev/gpiochip0"));
+        assert_eq!(conn.local.line_num, 13);
+        assert_eq!(conn.mcu.port, 0);
+        assert_eq!(conn.mcu.pin, 7);
         Ok(())
     }
 }

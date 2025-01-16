@@ -163,6 +163,17 @@ impl<T: Transport> Device<T> {
         self.read_generic_response(CommandTag::Execute)?;
         Ok(())
     }
+
+    pub fn set_irqn_pin(&mut self, port: u8, pin: u8) -> Result<()> {
+        // RT500RM 18.7.2.9 SPI In-System Programming
+        // RT500RM 18.7.2.7.17 Supported properties in GetProperty and SetProperty
+        // IRQ notifier pin:
+        // bit[7:0] pin
+        // bit[15:8] port
+        // bit[31] enable
+        let value: u32 = (1 << 31) | ((port as u32) << 8) | (pin as u32);
+        self.set_property(PropertyTag::IrqNotifierPin, value)
+    }
 }
 
 // Internal functions

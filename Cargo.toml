@@ -10,6 +10,7 @@ anyhow = "1.0"
 clap = { version = "4.5", features = ["derive"] }
 crc16 = "0.4"
 env_logger = "0.11"
+gpio-cdev = "0.6"
 log = "0.4"
 num_enum = "0.7"
 spidev = "0.6"
