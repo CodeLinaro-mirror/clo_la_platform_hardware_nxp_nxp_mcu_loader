@@ -156,6 +156,13 @@ impl<T: Transport> Device<T> {
     }
 
     // TODO: read_memory()
+
+    pub fn execute(&mut self, address: u32, argument: u32, stack_ptr: u32) -> Result<()> {
+        // TODO: check initialized
+        self.send_command(CommandTag::Execute, &[address, argument, stack_ptr])?;
+        self.read_generic_response(CommandTag::Execute)?;
+        Ok(())
+    }
 }
 
 // Internal functions
@@ -1005,6 +1012,33 @@ mod tests {
             .assert_written(&TEST_DATA_FRAMING_HEADER);
         device.transport_mut().assert_written(&TEST_DATA);
         device.transport_mut().assert_ack_written(); // Ack the final generic response
+
+        Ok(())
+    }
+
+    #[test]
+    fn execute_works() -> Result<()> {
+        const ADDRESS: u32 = 0x95aa1;
+        const ARGUMENT: u32 = 0x80000;
+        const STACK_PTR: u32 = 0x20500000;
+        const EXPECTED_EXECUTE_CMD: [u8; 22] = [
+            0x5A, 0xA4, 0x10, 0x00, 0x46, 0xE8, 0x09, 0x00, 0x00, 0x03, 0xA1, 0x5A, 0x09, 0x00,
+            0x00, 0x00, 0x08, 0x00, 0x00, 0x00, 0x50, 0x20,
+        ];
+        const GENERIC_RESPONSE: [u8; 18] = [
+            0x5a, 0xa4, 0x0c, 0x00, 0xa5, 0x4b, 0xa0, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00, 0x00,
+            0x09, 0x00, 0x00, 0x00,
+        ];
+
+        let mut device = Device::new(TestTransport::new());
+
+        device.transport_mut().push_ack(); // Ack the Execute command
+        device.transport_mut().push_for_read(&GENERIC_RESPONSE);
+
+        device.execute(ADDRESS, ARGUMENT, STACK_PTR)?;
+
+        device.transport_mut().assert_written(&EXPECTED_EXECUTE_CMD);
+        device.transport_mut().assert_ack_written(); // Ack the generic response
 
         Ok(())
     }
