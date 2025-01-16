@@ -1,4 +1,7 @@
-use crate::protocol::{FramingPacketType, START_BYTE};
+use crate::protocol::{
+    CommandTag, FramingPacketType, ResponseTag, COMMAND_FLAG_HAS_DATA, COMMAND_MAX_PARAMS,
+    FRAMING_HEADER_SIZE, START_BYTE,
+};
 use crate::transport::Transport;
 use anyhow::{anyhow, bail, Context as _, Result};
 use std::fmt;
@@ -6,6 +9,8 @@ use std::thread;
 use std::time::Duration;
 
 // TODO(jrreinhart): Replace anyhow errors with custom error types using thiserror.
+
+pub use crate::protocol::PropertyTag;
 
 /// Represents a connected target device running the NXP MCU bootloader.
 pub struct Device<T: Transport> {
@@ -36,6 +41,56 @@ impl<T: Transport> Device<T> {
         // TODO: Check initialized
         self.write_ping()?;
         self.read_ping_response()
+    }
+
+    pub fn get_property_mem_id(
+        &mut self,
+        prop_tag: PropertyTag,
+        memory_id: Option<u32>,
+    ) -> Result<Vec<u32>> {
+        // TODO: Check initialized
+
+        // Send GetProperty Command
+        // RT500RM 18.7.2.7.2 GetProperty command
+        let mut args: Vec<u32> = vec![prop_tag.into()];
+        if let Some(memory_id) = memory_id {
+            args.push(memory_id)
+        }
+        self.send_command(CommandTag::GetProperty, &args)?;
+
+        // Read GetPropertyResponse
+        // RT500RM Table 107. GetPropertyResponse Parameters
+        let mut response = self.read_response(ResponseTag::GetPropertyResponse)?;
+
+        // "The parameter count field in the header is set to greater than 1, to always include the
+        // status code and one or many property values."
+        if response.len() < 2 {
+            bail!("Unexpected response param count: {}", response.len());
+        }
+
+        let status_code: u32 = response[0];
+        let property_values = response.split_off(1);
+
+        if status_code != 0 {
+            bail!("Command returned status {status_code}");
+        }
+
+        Ok(property_values)
+    }
+
+    pub fn get_property(&mut self, prop_tag: PropertyTag) -> Result<Vec<u32>> {
+        self.get_property_mem_id(prop_tag, None)
+    }
+
+    pub fn get_property_single(&mut self, prop_tag: PropertyTag) -> Result<u32> {
+        let property_values = self.get_property(prop_tag)?;
+        if property_values.len() != 1 {
+            bail!(
+                "GetProperty returned {} values; expected one.",
+                property_values.len()
+            );
+        }
+        Ok(property_values[0])
     }
 }
 
@@ -124,6 +179,20 @@ impl<T: Transport> Device<T> {
         Ok(SyncPacket::new(buf))
     }
 
+    /// Writes an ACK packet to the device.
+    fn write_ack(&mut self) -> Result<()> {
+        let buf: [u8; 2] = [START_BYTE, FramingPacketType::Ack.into()];
+        self.transport.write(&buf).context("Writing ack")
+    }
+
+    /// Reads an ACK packet from the device.
+    fn read_ack(&mut self) -> Result<()> {
+        let packet = self.read_sync_packet(2).context("Reading ACK")?;
+        packet.check_packet_type(FramingPacketType::Ack)?;
+        // TODO: Handle FramingPacketType::Nak (will require removing ? from previous line).
+        Ok(())
+    }
+
     /// Writes a ping packet to the device.
     fn write_ping(&mut self) -> Result<()> {
         let buf: [u8; 2] = [START_BYTE, FramingPacketType::Ping.into()];
@@ -161,6 +230,163 @@ impl<T: Transport> Device<T> {
         log::info!("Got ping response: {}", response);
         Ok(response)
     }
+
+    /// Reads and ACKs a framing packet with an expected packet type and returns the payload bytes.
+    fn read_framing_packet(&mut self, expected_packet_type: FramingPacketType) -> Result<Vec<u8>> {
+        // First read the framing packet header
+        // RT500RM Table 99. Framing Packet Format
+        let header = self
+            .read_sync_packet(FRAMING_HEADER_SIZE)
+            .context("Reading framing packet")?;
+
+        // Decode the framing header
+        let length = u16::from_le_bytes(header.data[2..4].try_into().unwrap());
+        let hdr_crc = u16::from_le_bytes(header.data[4..6].try_into().unwrap());
+
+        // Now read the payload
+        let mut payload = vec![0; length.into()];
+        if length > 0 {
+            self.transport
+                .read(payload.as_mut_slice())
+                .context("Reading payload")?;
+        }
+
+        // Validate packet type
+        header.check_packet_type(expected_packet_type)?;
+
+        // Validate CRC
+        let calc_crc = framing_packet_crc(&header.data, &payload);
+        if calc_crc != hdr_crc {
+            // TODO: Send NAK?
+            // TODO: specific error
+            bail!(
+                "Framing packet CRC (0x{:04X}) incorrect (expected 0x{:04X})",
+                calc_crc,
+                hdr_crc
+            );
+        }
+
+        self.write_ack()?;
+
+        Ok(payload)
+    }
+
+    /// Writes a framing packet with an arbitrary payload.
+    fn write_framing_packet(
+        &mut self,
+        packet_type: FramingPacketType,
+        payload: &[u8],
+    ) -> Result<()> {
+        // Header without CRC
+        let partial_header = [
+            [START_BYTE, packet_type.into()],
+            (payload.len() as u16).to_le_bytes(),
+        ]
+        .concat();
+
+        // Header + CRC + payload
+        let buf = [
+            partial_header.as_slice(),
+            &framing_packet_crc(&partial_header, &payload).to_le_bytes(),
+            &payload,
+        ]
+        .concat();
+
+        self.transport.write(&buf).context("Writing framing packet")
+    }
+
+    /// Writes a command with a given tag, flags, and set of parameters.
+    fn write_command_flags(&mut self, tag: CommandTag, flags: u8, params: &[u32]) -> Result<()> {
+        if params.len() > COMMAND_MAX_PARAMS {
+            bail!(
+                "Parameter count ({}) exceeds limit ({})",
+                params.len(),
+                COMMAND_MAX_PARAMS
+            );
+        }
+        log::debug!(
+            "Writing command={:?} flags={} params={:?}",
+            tag,
+            flags,
+            params
+        );
+
+        // RT500RM Table 102. Command Packet Format
+        let payload = [
+            tag.into(),         // 0: command or response tag
+            flags,              // 1: flags
+            0,                  // 2: reserved
+            params.len() as u8, // 3: parameter count
+        ]
+        .into_iter()
+        .chain(params.iter().map(|param| param.to_le_bytes()).flatten())
+        .collect::<Vec<u8>>();
+
+        self.write_framing_packet(FramingPacketType::Command, payload.as_slice())
+    }
+
+    /// Sends a command and reads the ACK.
+    fn send_command(&mut self, tag: CommandTag, params: &[u32]) -> Result<()> {
+        // TODO: This naming feels inconsistent
+        let flags: u8 = 0;
+        self.write_command_flags(tag, flags, params)?;
+        self.read_ack()
+    }
+
+    /// Reads a response packet from the device and returns the "parameters".
+    fn read_response_expect_data(
+        &mut self,
+        expected_tag: ResponseTag,
+        expect_data: bool,
+    ) -> Result<Vec<u32>> {
+        // RT500RM 18.7.2.6.6 Response packet
+        // "The responses are carried using the same command packet format wrapped with framing
+        // packet data."
+        let response = self
+            .read_framing_packet(FramingPacketType::Command)
+            .context("Reading response packet")?;
+
+        // Decode the response packet header.
+        // RT500RM 18.7.2.6.6 Response packet: "same command packet format":
+        // RT500RM 18.7.2.6.5 Command packet
+        let resp_tag = ResponseTag::try_from(response[0])
+            .map_err(|_| anyhow!("Unknown response tag: 0x{:02X}", response[0]))?;
+        let flags = response[1];
+        let has_data: bool = (flags & COMMAND_FLAG_HAS_DATA) != 0;
+        // [2] reserved
+        let param_count = response[3] as usize;
+
+        if resp_tag != expected_tag {
+            bail!("Unexpected response tag 0x{resp_tag:?}, expected 0x{expected_tag:?}");
+        }
+        if has_data != expect_data {
+            bail!(
+                "Response {} have data; {} expect data",
+                if has_data { "does" } else { "doesn't" },
+                if expect_data { "did" } else { "didn't" }
+            );
+        }
+
+        // Unpack the params
+        let param_bytes = &response[4..];
+        if param_count * size_of::<u32>() != param_bytes.len() {
+            bail!(
+                "Param count ({}) / param bytes ({}) mismatch",
+                param_count,
+                param_bytes.len()
+            );
+        }
+        let params = param_bytes
+            .chunks(size_of::<u32>())
+            .map(|bytes| u32::from_le_bytes(bytes.try_into().unwrap()))
+            .collect();
+
+        Ok(params)
+    }
+
+    fn read_response(&mut self, expected_tag: ResponseTag) -> Result<Vec<u32>> {
+        self.read_response_expect_data(expected_tag, false)
+    }
 }
 
 struct SyncPacket {
@@ -197,6 +423,13 @@ impl SyncPacket {
 // itself, plus all of the payload bytes. The CRC algorithm is the XMODEM variant of CRC-16."
 // poly=0x1021 init=0x0000 refin=false refout=false xorout=0x0000 check=0x31c3
 type Crc = crc16::State<crc16::XMODEM>;
+
+fn framing_packet_crc(header: &[u8], payload: &[u8]) -> u16 {
+    let mut state = Crc::new();
+    state.update(&header[0..4]);
+    state.update(&payload);
+    state.get()
+}
 
 #[derive(Debug)]
 pub struct PingResponse {
@@ -272,6 +505,10 @@ mod tests {
             let ack = self.take_written(expected.len()).unwrap();
             assert_eq!(ack, expected);
         }
+
+        pub fn assert_ack_written(&mut self) {
+            self.assert_written(&[0x5a, 0xa1]);
+        }
     }
 
     impl Transport for TestTransport {
@@ -343,6 +580,26 @@ mod tests {
     }
 
     #[test]
+    fn read_ack_works() -> Result<()> {
+        let mut device = Device::new(TestTransport::new());
+        device.transport_mut().push_ack();
+
+        device.read_ack()?;
+
+        Ok(())
+    }
+
+    #[test]
+    fn write_ack_works() -> Result<()> {
+        let mut device = Device::new(TestTransport::new());
+
+        device.write_ack()?;
+        device.transport_mut().assert_ack_written();
+
+        Ok(())
+    }
+
+    #[test]
     fn ping_works() -> Result<()> {
         let mut device = Device::new(TestTransport::new());
 
@@ -375,6 +632,171 @@ mod tests {
         let result = device.ping();
         assert!(result.is_err());
         // TODO: Assert specific error
+
+        Ok(())
+    }
+
+    static TEST_DATA: [u8; 16] = [
+        0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99, 0xaa, 0xbb, 0xcc, 0xdd, 0xee,
+        0xff,
+    ];
+
+    static TEST_DATA_FRAMING_HEADER: [u8; FRAMING_HEADER_SIZE] = [
+        // RT500RM 18.7.2.7.7 WriteMemory command
+        0x5a, // Start
+        0xa5, // Packet Type: Data
+        0x10, 0x00, // Length: 16
+        0x25, 0x84, // CRC: 0x8425
+    ];
+
+    #[test]
+    fn read_framing_packet_works() -> Result<()> {
+        let mut device = Device::new(TestTransport::new());
+        device.transport_mut().push_for_read(&[0; 4]); // Make it work for it!
+        device
+            .transport_mut()
+            .push_for_read(&TEST_DATA_FRAMING_HEADER);
+        device.transport_mut().push_for_read(&TEST_DATA);
+
+        let data = device.read_framing_packet(FramingPacketType::Data)?;
+        assert_eq!(data, &TEST_DATA);
+
+        device.transport_mut().assert_ack_written();
+
+        Ok(())
+    }
+
+    #[test]
+    fn read_framing_packet_detects_incorrect_packet_type() -> Result<()> {
+        let mut device = Device::new(TestTransport::new());
+
+        device.transport_mut().push_for_read(&[
+            0x5a, // Start
+            0x66, // Packet Type: (0x66 is bogus)
+            0x00, 0x00, // Length: 16
+            0x5b, 0x34, // CRC: 0x345B
+        ]);
+
+        let result = device.read_framing_packet(FramingPacketType::Data);
+        assert!(result.is_err());
+        // TODO: Assert specific error
+
+        Ok(())
+    }
+
+    #[test]
+    fn read_framing_packet_detects_bad_crc() -> Result<()> {
+        let mut device = Device::new(TestTransport::new());
+        device.transport_mut().push_for_read(&[
+            0x00, 0x00, 0x00, 0x00, // Make it work for it!
+            // RT500RM 18.7.2.7.7 WriteMemory command
+            0x5a, // Start
+            0xa5, // Packet Type: Data
+            0x10, 0x00, // Length: 16
+            0xdd, 0xba, // CRC: 0xBADD (wrong, should be 0x8425)
+        ]);
+        device.transport_mut().push_for_read(&TEST_DATA);
+
+        let result = device.read_framing_packet(FramingPacketType::Data);
+        assert!(result.is_err());
+        // TODO: Assert specific error
+
+        Ok(())
+    }
+
+    #[test]
+    fn write_framing_packet_works() -> Result<()> {
+        let mut device = Device::new(TestTransport::new());
+
+        device.write_framing_packet(FramingPacketType::Data, &TEST_DATA)?;
+
+        device
+            .transport_mut()
+            .assert_written(&TEST_DATA_FRAMING_HEADER);
+        device.transport_mut().assert_written(&TEST_DATA);
+
+        Ok(())
+    }
+
+    // RT500RM Figure 65. Protocol Sequence for FillMemory Command
+    static TEST_FILL_MEMORY_PARAMS: [u32; 3] = [0x0, 4, 0x12345678];
+    static TEST_FILL_MEMORY_COMMAND: [u8; 22] = [
+        0x5a, 0xa4, 0x10, 0x00, 0xb6, 0x70, 0x05, 0x00, 0x00, 0x03, 0x00, 0x00, 0x00, 0x00, 0x04,
+        0x00, 0x00, 0x00, 0x78, 0x56, 0x34, 0x12,
+    ];
+
+    #[test]
+    fn write_command_flags_works() -> Result<()> {
+        let mut device = Device::new(TestTransport::new());
+
+        device.write_command_flags(CommandTag::FillMemory, 0, &TEST_FILL_MEMORY_PARAMS)?;
+        device
+            .transport_mut()
+            .assert_written(&TEST_FILL_MEMORY_COMMAND);
+
+        Ok(())
+    }
+
+    #[test]
+    fn send_command_works() -> Result<()> {
+        let mut device = Device::new(TestTransport::new());
+
+        device.transport_mut().push_ack();
+
+        device.send_command(CommandTag::FillMemory, &TEST_FILL_MEMORY_PARAMS)?;
+        device
+            .transport_mut()
+            .assert_written(&TEST_FILL_MEMORY_COMMAND);
+
+        Ok(())
+    }
+
+    static TEST_CALL_COMMAND_RESPONSE: [u8; 18] = [
+        0x5a, 0xa4, 0x0c, 0x00, 0x79, 0xd0, 0xa0, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00, 0x00, 0x0a,
+        0x00, 0x00, 0x00,
+    ];
+
+    #[test]
+    fn read_response_works() -> Result<()> {
+        let mut device = Device::new(TestTransport::new());
+
+        // RT500RM Figure 66. Protocol sequence for Call command
+        device
+            .transport_mut()
+            .push_for_read(&TEST_CALL_COMMAND_RESPONSE);
+
+        let resp = device.read_response(ResponseTag::GenericResponse)?;
+        assert_eq!(resp, &[0, 10]);
+
+        device.transport_mut().assert_ack_written();
+
+        Ok(())
+    }
+
+    #[test]
+    fn get_property_works() -> Result<()> {
+        // GetProperty(MaxPacketSize)
+        const EXPECTED_GET_PROP_COMMAND: [u8; 14] = [
+            0x5a, 0xa4, 0x08, 0x00, 0xd8, 0xbc, 0x07, 0x00, 0x00, 0x01, 0x0B, 0x00, 0x00, 0x00,
+        ];
+        const GET_PROP_RESPONSE: [u8; 18] = [
+            0x5a, 0xa4, 0x0c, 0x00, 0xf9, 0xde, 0xa7, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00, 0x00,
+            0x00, 0x02, 0x00, 0x00,
+        ];
+
+        let mut device = Device::new(TestTransport::new());
+
+        device.transport_mut().push_ack(); // Ack the GetProperty command
+        device.transport_mut().push_for_read(&GET_PROP_RESPONSE);
+
+        let result = device.get_property_single(PropertyTag::MaxPacketSize)?;
+
+        device
+            .transport_mut()
+            .assert_written(&EXPECTED_GET_PROP_COMMAND);
+        device.transport_mut().assert_ack_written();
+
+        assert_eq!(result, 0x200);
 
         Ok(())
     }
