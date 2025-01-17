@@ -46,7 +46,9 @@ fn main() -> ExitCode {
 fn run() -> Result<()> {
     let args = Cli::parse();
 
-    let transport = SpiTransport::new(args.spi_opts.dev, args.spi_opts.speed)?;
+    let transport =
+        SpiTransport::new(args.spi_opts.dev, args.spi_opts.speed).context("Initializing spidev")?;
+
     let mut device = Device::new(transport);
 
     device.init().context("Device init")?;
