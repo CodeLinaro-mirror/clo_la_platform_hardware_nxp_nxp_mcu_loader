@@ -1,6 +1,5 @@
 use anyhow::{Context as _, Result};
 use clap::{Args, Parser, Subcommand};
-use log::error;
 use nxp_mcu_loader::device::Device;
 use nxp_mcu_loader::spi::SpiTransport;
 use std::process::ExitCode;
@@ -36,7 +35,7 @@ fn main() -> ExitCode {
     env_logger::init();
 
     if let Err(err) = run() {
-        error!("{err:#}");
+        log::error!("{err:#}");
         ExitCode::FAILURE
     } else {
         ExitCode::SUCCESS
@@ -46,7 +45,9 @@ fn main() -> ExitCode {
 fn run() -> Result<()> {
     let args = Cli::parse();
 
-    let transport = SpiTransport::new(args.spi_opts.dev, args.spi_opts.speed)?;
+    let transport =
+        SpiTransport::new(args.spi_opts.dev, args.spi_opts.speed).context("Initializing spidev")?;
+
     let mut device = Device::new(transport);
 
     device.init().context("Device init")?;

@@ -1,7 +1,6 @@
 use crate::protocol::{FramingPacketType, START_BYTE};
 use crate::transport::Transport;
 use anyhow::{anyhow, bail, Context as _, Result};
-use log::{info, warn};
 use std::fmt;
 use std::thread;
 use std::time::Duration;
@@ -91,7 +90,7 @@ impl<T: Transport> Device<T> {
                     START_BYTE => break 'read_start,
                     0 => (),
                     _ => {
-                        warn!("Unexpected start byte: 0x{:02X}", start_buf[0]);
+                        log::warn!("Unexpected start byte: 0x{:02X}", start_buf[0]);
                     }
                 }
             }
@@ -110,7 +109,7 @@ impl<T: Transport> Device<T> {
             .context("Reading packet type")?;
 
         if packet_type_buf[0] == START_BYTE {
-            warn!("Duplicate start byte!");
+            log::warn!("Duplicate start byte!");
             bail!("Uh oh, duplicate sync byte!");
         }
 
@@ -159,7 +158,7 @@ impl<T: Transport> Device<T> {
             protocol_minor: packet.data[3],
             protocol_bugfix: packet.data[2],
         };
-        info!("Got ping response: {}", response);
+        log::info!("Got ping response: {}", response);
         Ok(response)
     }
 }
