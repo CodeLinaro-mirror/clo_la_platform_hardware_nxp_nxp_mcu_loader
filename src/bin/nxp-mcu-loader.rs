@@ -1,6 +1,5 @@
 use anyhow::{Context as _, Result};
 use clap::{Args, Parser, Subcommand};
-use log::error;
 use nxp_mcu_loader::device::Device;
 use nxp_mcu_loader::spi::SpiTransport;
 use std::process::ExitCode;
@@ -36,7 +35,7 @@ fn main() -> ExitCode {
     env_logger::init();
 
     if let Err(err) = run() {
-        error!("{err:#}");
+        log::error!("{err:#}");
         ExitCode::FAILURE
     } else {
         ExitCode::SUCCESS
