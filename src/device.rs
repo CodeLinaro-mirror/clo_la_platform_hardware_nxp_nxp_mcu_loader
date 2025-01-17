@@ -92,6 +92,19 @@ impl<T: Transport> Device<T> {
         }
         Ok(property_values[0])
     }
+
+    pub fn set_property(&mut self, prop_tag: PropertyTag, value: u32) -> Result<()> {
+        // TODO: Check initialized
+
+        // Send SetProperty command
+        let args = [prop_tag.into(), value];
+        self.send_command(CommandTag::SetProperty, &args)?;
+
+        self.read_generic_response(CommandTag::SetProperty)?;
+        log::debug!("Got generic response");
+
+        Ok(())
+    }
 }
 
 // Internal functions
@@ -386,6 +399,53 @@ impl<T: Transport> Device<T> {
 
     fn read_response(&mut self, expected_tag: ResponseTag) -> Result<Vec<u32>> {
         self.read_response_expect_data(expected_tag, false)
+    }
+
+    fn read_generic_response(&mut self, expected_command: CommandTag) -> Result<()> {
+        let response = self
+            .read_response(ResponseTag::GenericResponse)
+            .context("Reading generic response")?;
+
+        // Table 106. GenericResponse Parameters
+        // "The parameter count field in the header is always set to 2, for status
+        // code and command tag parameters."
+        if response.len() != 2 {
+            bail!("Unexpected response param count: {}", response.len())
+        }
+
+        let status_code: u32 = response[0];
+
+        let command_tag_val = u8::try_from(response[1]).map_err(|_| {
+            anyhow!(
+                "Generic response command tag too large: 0x{:08X}",
+                response[1]
+            )
+        })?;
+        let command_tag = CommandTag::try_from(command_tag_val).map_err(|_| {
+            anyhow!(
+                "Unknown generic response command tag: 0x{:02X}",
+                response[1]
+            )
+        })?;
+
+        if command_tag != expected_command {
+            bail!(
+                "Unexpected generic response command tag {:?}, expected {:?}",
+                command_tag,
+                expected_command
+            );
+        }
+
+        if status_code != 0 {
+            // TODO: Return this an a custom error type
+            bail!(
+                "Command {:?} returned status 0x{:08X}",
+                command_tag,
+                status_code
+            );
+        }
+
+        Ok(())
     }
 }
 
@@ -774,6 +834,22 @@ mod tests {
     }
 
     #[test]
+    fn read_generic_response_works() -> Result<()> {
+        let mut device = Device::new(TestTransport::new());
+
+        // RT500RM Figure 66. Protocol sequence for Call command
+        device
+            .transport_mut()
+            .push_for_read(&TEST_CALL_COMMAND_RESPONSE);
+
+        device.read_generic_response(CommandTag::Call)?;
+
+        device.transport_mut().assert_ack_written();
+
+        Ok(())
+    }
+
+    #[test]
     fn get_property_works() -> Result<()> {
         // GetProperty(MaxPacketSize)
         const EXPECTED_GET_PROP_COMMAND: [u8; 14] = [
@@ -797,6 +873,34 @@ mod tests {
         device.transport_mut().assert_ack_written();
 
         assert_eq!(result, 0x200);
+
+        Ok(())
+    }
+
+    #[test]
+    fn set_property_works() -> Result<()> {
+        // RT500RM Figure 60. Parameters for SetProperty Command
+        // (with corrected CRC in response)
+        const EXPECTED_SET_PROP_COMMAND: [u8; 18] = [
+            0x5a, 0xa4, 0x0c, 0x00, 0x67, 0x8d, 0x0c, 0x00, 0x00, 0x02, 0x0a, 0x00, 0x00, 0x00,
+            0x01, 0x00, 0x00, 0x00,
+        ];
+        const SET_PROP_RESPONSE: [u8; 18] = [
+            0x5a, 0xa4, 0x0c, 0x00, 0xe0, 0xf7, 0xa0, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00, 0x00,
+            0x0c, 0x00, 0x00, 0x00,
+        ];
+
+        let mut device = Device::new(TestTransport::new());
+
+        device.transport_mut().push_ack(); // Ack the SetProperty command
+        device.transport_mut().push_for_read(&SET_PROP_RESPONSE);
+
+        device.set_property(PropertyTag::VerifyWrites, 1)?;
+
+        device
+            .transport_mut()
+            .assert_written(&EXPECTED_SET_PROP_COMMAND);
+        device.transport_mut().assert_ack_written();
 
         Ok(())
     }
