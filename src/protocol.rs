@@ -1,4 +1,5 @@
 use num_enum::{IntoPrimitive, TryFromPrimitive};
+use strum::{EnumString, EnumVariantNames};
 
 pub const START_BYTE: u8 = 0x5A;
 
@@ -66,7 +67,9 @@ pub enum ResponseTag {
     KeyProvisionResponse = 0xB5,
 }
 
-#[derive(Debug, Eq, PartialEq, IntoPrimitive, TryFromPrimitive)]
+#[derive(
+    Clone, Debug, Eq, PartialEq, IntoPrimitive, TryFromPrimitive, EnumString, EnumVariantNames,
+)]
 #[repr(u32)]
 pub enum PropertyTag {
     // RT500RM 18.7.2.7.17 Supported properties in GetProperty and SetProperty

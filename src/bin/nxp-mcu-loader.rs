@@ -1,8 +1,17 @@
 use anyhow::{Context as _, Result};
 use clap::{Args, Parser, Subcommand};
-use nxp_mcu_loader::device::Device;
+use nxp_mcu_loader::device::{Device, PropertyTag};
 use nxp_mcu_loader::spi::SpiTransport;
 use std::process::ExitCode;
+
+// https://github.com/clap-rs/clap/discussions/4264
+macro_rules! clap_enum_variants {
+    ($e: ty) => {{
+        use clap::builder::TypedValueParser;
+        use strum::VariantNames;
+        clap::builder::PossibleValuesParser::new(<$e>::VARIANTS).map(|s| s.parse::<$e>().unwrap())
+    }};
+}
 
 #[derive(Debug, Parser)]
 #[command(version, about)]
@@ -29,6 +38,13 @@ struct SpiOpts {
 enum Commands {
     /// Pings the MCU
     Ping,
+
+    /// Gets the value(s) of a property
+    GetProperty {
+        /// The property to get
+        #[arg(ignore_case=true, value_parser = clap_enum_variants!(PropertyTag))]
+        prop: PropertyTag,
+    },
 }
 
 fn main() -> ExitCode {
@@ -56,6 +72,12 @@ fn run() -> Result<()> {
         Commands::Ping => {
             let result = device.ping()?;
             println!("Ping response: {}", result);
+        }
+        Commands::GetProperty { prop } => {
+            let result = device.get_property(prop)?;
+            for val in result {
+                println!("{val:#x}");
+            }
         }
     }
 

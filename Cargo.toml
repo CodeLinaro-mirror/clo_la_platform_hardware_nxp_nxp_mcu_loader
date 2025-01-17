@@ -13,6 +13,7 @@ env_logger = "0.11"
 log = "0.4"
 num_enum = "0.7"
 spidev = "0.6"
+strum = { version = "0.25", features = ["derive"] }
 test-log = "0.2"
 
 [dev-dependencies]
