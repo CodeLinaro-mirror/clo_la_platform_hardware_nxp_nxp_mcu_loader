@@ -13,10 +13,8 @@ pub struct Device<T: Transport> {
     transport: T,
 }
 
+// Public API
 impl<T: Transport> Device<T> {
-    // ---------------------------------------------------------------------------------------------
-    // Public API
-
     pub fn new(transport: T) -> Self {
         Device { transport }
     }
@@ -40,10 +38,10 @@ impl<T: Transport> Device<T> {
         self.write_ping()?;
         self.read_ping_response()
     }
+}
 
-    // ---------------------------------------------------------------------------------------------
-    // Internal functions
-
+// Internal functions
+impl<T: Transport> Device<T> {
     const READ_START_ATTEMPTS: usize = 10;
 
     /// Reads a packet which starts with a sync byte and a packet type.
