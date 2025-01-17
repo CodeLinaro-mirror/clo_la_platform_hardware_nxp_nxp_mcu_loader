@@ -3,6 +3,17 @@ use strum::{EnumString, EnumVariantNames};
 
 pub const START_BYTE: u8 = 0x5A;
 
+// The default, minimum-required max packet size for any bootrom appears to be 32 bytes: (a command
+// packet with 7 parameters).
+//
+// RT500RM 18.7.2.6.5 Command packet:
+// "Parameters: The parameters are word-length (32 bits). With the default maximum packet size of
+// 32 bytes, a command packet can contain up to 7 parameters."
+//
+// RT500RM 18.7.2.11.1.3 HID Reports:
+// "minimum boot ROM packet size of 32 bytes"
+pub const MIN_MAX_PACKET_SIZE: usize = 32;
+
 // RT500RM 18.7.2.6.3 Framing packet
 pub const FRAMING_HEADER_SIZE: usize = 6;
 

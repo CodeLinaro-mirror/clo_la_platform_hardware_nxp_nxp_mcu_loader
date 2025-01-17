@@ -1,6 +1,6 @@
 use crate::protocol::{
     CommandTag, FramingPacketType, ResponseTag, COMMAND_FLAG_HAS_DATA, COMMAND_MAX_PARAMS,
-    FRAMING_HEADER_SIZE, START_BYTE,
+    FRAMING_HEADER_SIZE, MIN_MAX_PACKET_SIZE, START_BYTE,
 };
 use crate::transport::Transport;
 use anyhow::{anyhow, bail, Context as _, Result};
@@ -15,12 +15,18 @@ pub use crate::protocol::PropertyTag;
 /// Represents a connected target device running the NXP MCU bootloader.
 pub struct Device<T: Transport> {
     transport: T,
+    max_packet_size: usize,
 }
 
 // Public API
 impl<T: Transport> Device<T> {
     pub fn new(transport: T) -> Self {
-        Device { transport }
+        Device {
+            transport,
+            // Initial max packet size is the minimum boot ROM packet size.
+            // This is updated to GetProperty(MaxPacketSize).
+            max_packet_size: MIN_MAX_PACKET_SIZE,
+        }
     }
 
     pub fn transport(&self) -> &T {
@@ -33,6 +39,13 @@ impl<T: Transport> Device<T> {
 
     pub fn init(&mut self) -> Result<()> {
         self.ping().context("Initial ping")?;
+
+        let max_packet_size = self.get_property_single(PropertyTag::MaxPacketSize)?;
+        log::info!("MaxPacketSize: 0x{max_packet_size:X}");
+        if (max_packet_size as usize) < self.max_packet_size {
+            bail!("MaxPacketSize (0x{max_packet_size:X}) too small!");
+        }
+        self.max_packet_size = max_packet_size as usize;
 
         Ok(())
     }
