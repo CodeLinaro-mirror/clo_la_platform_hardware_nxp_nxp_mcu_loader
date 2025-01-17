@@ -1,4 +1,4 @@
-use anyhow::{Context as _, Result};
+use anyhow::{anyhow, bail, Context as _, Result};
 use clap::{Args, Parser, Subcommand};
 use nxp_mcu_loader::device::{Device, PropertyTag};
 use nxp_mcu_loader::plain_image::PlainImage;
@@ -50,8 +50,20 @@ enum Commands {
 
     /// Loads and executes a plain binary firmware image
     LoadPlain {
-        /// The (plain) firmware image to load and execute
+        /// The (plain) firmware image to load and execute.
         fwimg: std::path::PathBuf,
+
+        /// Additional data written to memory after loading but before executing the image.
+        ///
+        /// Format: @<addr>=<hex-data>
+        /// Example: @0x1234=0011223344556677
+        ///   That will write 8 bytes (0x00, 0x11, ...) starting at address 0x1234.
+        ///
+        /// Format: [+-]<addr>=<hex-data>
+        /// Example: +0x1234=0011223344556677
+        ///   That will write 8 bytes (0x00, 0x11, ...) starting at address load_addr+0x1234.
+        #[arg(short, long, value_parser = clap::value_parser!(ExtraData), verbatim_doc_comment)]
+        extra_data: Vec<ExtraData>,
     },
 }
 
@@ -87,7 +99,7 @@ fn run() -> Result<()> {
                 println!("{val:#x}");
             }
         }
-        Commands::LoadPlain { fwimg } => {
+        Commands::LoadPlain { fwimg, extra_data } => {
             log::info!("Opening firmware image: {}", fwimg.display());
             let img = PlainImage::read(fwimg)?;
             log::info!("Opened firmware image: {} bytes", img.image_length());
@@ -108,6 +120,17 @@ fn run() -> Result<()> {
                 (img.data().len() as f32) / duration.as_secs_f32()
             );
 
+            // Extra data
+            for extra in extra_data {
+                let address = extra.location.address(img.load_address())?;
+                log::info!(
+                    "Writing extra data to memory: {} bytes @ 0x{:08X}...",
+                    extra.data.len(),
+                    address
+                );
+                device.write_memory(&extra.data, address, None)?;
+            }
+
             // Execute image
             let exec_addr = img.reset_vector();
             let exec_arg = img.load_address();
@@ -124,4 +147,160 @@ fn run() -> Result<()> {
     }
 
     Ok(())
+}
+
+////////////////////////////////////////////////////////////////////////////////////////////////////
+// CLI Types
+
+// Location
+
+#[derive(Clone, Debug, PartialEq)]
+enum Location {
+    Absolute(u32),
+    Relative(i32),
+}
+
+impl Location {
+    pub fn address(self, base: u32) -> Result<u32> {
+        match self {
+            Location::Absolute(addr) => Ok(addr),
+            Location::Relative(offset) => base
+                .checked_add_signed(offset)
+                .ok_or(anyhow!("Relative address overflowed")),
+        }
+    }
+}
+
+// ExtraData
+
+#[derive(Clone, Debug)]
+struct ExtraData {
+    location: Location,
+    data: Vec<u8>,
+}
+
+impl std::str::FromStr for ExtraData {
+    type Err = anyhow::Error;
+
+    /// Parse a string into an ExtraData.
+    ///
+    /// Format: @<addr>=<hex-data>
+    /// Example: @0x1234=0011223344556677
+    ///   That will write 8 bytes (0x00, 0x11, ...) starting at address 0x1234.
+    ///
+    /// Format: [+-]<addr>=<hex-data>
+    /// Example: +0x1234=0011223344556677
+    ///   That will write 8 bytes (0x00, 0x11, ...) starting at address load_addr+0x1234.
+    fn from_str(s: &str) -> Result<Self> {
+        let (addr_str, data_str) = s
+            .split_once('=')
+            .ok_or_else(|| anyhow!("Value missing '=' separator: '{s}'"))?;
+
+        // Parse address
+        let (prefix, addr_str) = addr_str
+            .split_once("0x")
+            .ok_or_else(|| anyhow!("Address missing '0x' prefix: '{addr_str}'"))?;
+        let address = u32::from_str_radix(addr_str, 16)
+            .map_err(|_| anyhow!("Failed to parse address: '{addr_str}'"))?;
+        let location = match prefix {
+            "@" => Location::Absolute(address),
+            "+" | "-" => {
+                let mut offset: i32 = address
+                    .try_into()
+                    .map_err(|_| anyhow!("Address larger than 31 bits: {address}"))?;
+
+                if prefix == "-" {
+                    offset = -offset;
+                }
+
+                Location::Relative(offset)
+            }
+            _ => bail!("Invalid location prefix: '{prefix}'"),
+        };
+
+        // Parse data
+        if data_str.len() % 2 != 0 {
+            bail!("Data contains an odd number of nibbles");
+        }
+        let mut data: Vec<u8> = Vec::new();
+        for i in (0..data_str.len()).step_by(2) {
+            let byte = u8::from_str_radix(&data_str[i..i + 2], 16)
+                .map_err(|_| anyhow!("Failed to parse data byte"))?;
+            data.push(byte)
+        }
+
+        Ok(ExtraData { location, data })
+    }
+}
+
+////////////////////////////////////////////////////////////////////////////////////////////////////
+// Tests
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::str::FromStr as _;
+    use test_log::test;
+
+    #[test]
+    fn extra_data_from_str_empty() -> Result<()> {
+        let error = ExtraData::from_str("").unwrap_err();
+        let root = error.root_cause();
+        assert!(root.to_string().starts_with("Value missing '=' separator"));
+        Ok(())
+    }
+
+    #[test]
+    fn extra_data_from_no_eq() -> Result<()> {
+        let error = ExtraData::from_str("deadbeef").unwrap_err();
+        let root = error.root_cause();
+        assert!(root.to_string().starts_with("Value missing '=' separator"));
+        Ok(())
+    }
+
+    #[test]
+    fn extra_data_from_str_no_data() -> Result<()> {
+        let result = ExtraData::from_str("@0x1234=")?;
+        assert_eq!(result.location, Location::Absolute(0x1234));
+        assert_eq!(result.data, &[]);
+        Ok(())
+    }
+
+    #[test]
+    fn extra_data_from_str_absolute() -> Result<()> {
+        let result = ExtraData::from_str("@0x1234=deadbeef")?;
+        assert_eq!(result.location, Location::Absolute(0x1234));
+        assert_eq!(result.data, &[0xde, 0xad, 0xbe, 0xef]);
+        Ok(())
+    }
+
+    #[test]
+    fn extra_data_from_str_relative_positive() -> Result<()> {
+        let result = ExtraData::from_str("+0x1234=deadbeef")?;
+        assert_eq!(result.location, Location::Relative(0x1234));
+        assert_eq!(result.data, &[0xde, 0xad, 0xbe, 0xef]);
+        Ok(())
+    }
+
+    #[test]
+    fn extra_data_from_str_relative_negative() -> Result<()> {
+        let result = ExtraData::from_str("-0x1234=deadbeef")?;
+        assert_eq!(result.location, Location::Relative(-0x1234));
+        assert_eq!(result.data, &[0xde, 0xad, 0xbe, 0xef]);
+        Ok(())
+    }
+
+    #[test]
+    fn location_address_relative_positive() -> Result<()> {
+        let loc = Location::Relative(0x1234);
+        assert_eq!(loc.address(0x80000)?, 0x81234);
+        Ok(())
+    }
+
+    #[test]
+    fn location_address_relative_negative() -> Result<()> {
+        let loc = Location::Relative(-1);
+        assert_eq!(loc.address(0x80000)?, 0x7ffff);
+        Ok(())
+    }
 }
