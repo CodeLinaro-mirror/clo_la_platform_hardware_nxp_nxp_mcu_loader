@@ -17,5 +17,4 @@ strum = { version = "0.25", features = ["derive"] }
 test-log = "0.2"
 
 [dev-dependencies]
-assert_matches = "1.5"
 tempfile = "3.15"
