@@ -218,16 +218,15 @@ impl std::str::FromStr for ExtraData {
             _ => bail!("Invalid location prefix: '{prefix}'"),
         };
 
-        // Parse data
+        // Parse hex data
         if data_str.len() % 2 != 0 {
             bail!("Data contains an odd number of nibbles");
         }
-        let mut data: Vec<u8> = Vec::new();
-        for i in (0..data_str.len()).step_by(2) {
-            let byte = u8::from_str_radix(&data_str[i..i + 2], 16)
-                .map_err(|_| anyhow!("Failed to parse data byte"))?;
-            data.push(byte)
-        }
+        let data = (0..data_str.len())
+            .step_by(2)
+            .map(|i| &data_str[i..i + 2]) // Chunks of 2 characters
+            .map(|x| u8::from_str_radix(x, 16).map_err(|_| anyhow!("Invalid hex byte: {x}")))
+            .collect::<Result<Vec<u8>, _>>()?;
 
         Ok(ExtraData { location, data })
     }
@@ -245,16 +244,20 @@ mod tests {
     #[test]
     fn extra_data_from_str_empty() -> Result<()> {
         let error = ExtraData::from_str("").unwrap_err();
-        let root = error.root_cause();
-        assert!(root.to_string().starts_with("Value missing '=' separator"));
+        assert!(error
+            .root_cause()
+            .to_string()
+            .starts_with("Value missing '=' separator"));
         Ok(())
     }
 
     #[test]
     fn extra_data_from_no_eq() -> Result<()> {
         let error = ExtraData::from_str("deadbeef").unwrap_err();
-        let root = error.root_cause();
-        assert!(root.to_string().starts_with("Value missing '=' separator"));
+        assert!(error
+            .root_cause()
+            .to_string()
+            .starts_with("Value missing '=' separator"));
         Ok(())
     }
 
@@ -263,6 +266,16 @@ mod tests {
         let result = ExtraData::from_str("@0x1234=")?;
         assert_eq!(result.location, Location::Absolute(0x1234));
         assert_eq!(result.data, &[]);
+        Ok(())
+    }
+
+    #[test]
+    fn extra_data_from_str_invalid_data() -> Result<()> {
+        let error = ExtraData::from_str("@0x1234=aabbzz").unwrap_err();
+        assert!(error
+            .root_cause()
+            .to_string()
+            .starts_with("Invalid hex byte"));
         Ok(())
     }
 
