@@ -41,6 +41,7 @@ impl Transport for SpiTransport {
 
 impl SpiTransport {
     pub fn new(path: std::path::PathBuf, max_speed_hz: u32) -> io::Result<Self> {
+        log::info!("Opening {} @ {} Hz", path.display(), max_speed_hz);
         let mut spi = Spidev::open(path)?;
 
         //  RT500RM 18.7.2.9.1 Introduction
