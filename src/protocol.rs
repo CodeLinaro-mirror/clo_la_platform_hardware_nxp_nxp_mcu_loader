@@ -1,5 +1,5 @@
 use num_enum::{IntoPrimitive, TryFromPrimitive};
-use strum::{EnumString, EnumVariantNames};
+use strum_macros::{EnumString, EnumVariantNames};
 
 pub const START_BYTE: u8 = 0x5A;
 
