@@ -96,7 +96,7 @@ mod tests {
             .suffix(".bin")
             .tempfile()?;
 
-        temp_file.write(data)?;
+        temp_file.write_all(data)?;
         temp_file.flush()?;
 
         Ok(temp_file)
@@ -105,8 +105,7 @@ mod tests {
     fn fake_image_from_vector_table(vec_table: &[u32]) -> Result<tempfile::NamedTempFile> {
         let data = vec_table
             .iter()
-            .map(|x| x.to_le_bytes())
-            .flatten()
+            .flat_map(|x| x.to_le_bytes())
             .collect::<Vec<u8>>();
         fake_image(&data)
     }

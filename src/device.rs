@@ -241,7 +241,7 @@ impl<T: Transport> Device<T> {
 
         // Read the remainder of the requested packet
         let rest = buf.get_mut(2..).unwrap(); // length checked on entry
-        if rest.len() > 0 {
+        if !rest.is_empty() {
             self.transport
                 .read(rest)
                 .context("Reading rest of packet")?;
@@ -358,8 +358,8 @@ impl<T: Transport> Device<T> {
         // Header + CRC + payload
         let buf = [
             partial_header.as_slice(),
-            &framing_packet_crc(&partial_header, &payload).to_le_bytes(),
-            &payload,
+            &framing_packet_crc(&partial_header, payload).to_le_bytes(),
+            payload,
         ]
         .concat();
 
@@ -390,7 +390,7 @@ impl<T: Transport> Device<T> {
             params.len() as u8, // 3: parameter count
         ]
         .into_iter()
-        .chain(params.iter().map(|param| param.to_le_bytes()).flatten())
+        .chain(params.iter().flat_map(|param| param.to_le_bytes()))
         .collect::<Vec<u8>>();
 
         self.write_framing_packet(FramingPacketType::Command, payload.as_slice())
@@ -561,7 +561,7 @@ type Crc = crc16::State<crc16::XMODEM>;
 fn framing_packet_crc(header: &[u8], payload: &[u8]) -> u16 {
     let mut state = Crc::new();
     state.update(&header[0..4]);
-    state.update(&payload);
+    state.update(payload);
     state.get()
 }
 

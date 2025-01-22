@@ -67,6 +67,7 @@ pub enum CommandTag {
     KeyProvision = 0x15,
 }
 
+#[allow(clippy::enum_variant_names)] // We want to use the names from the manual.
 #[derive(Debug, Eq, PartialEq, IntoPrimitive, TryFromPrimitive)]
 #[repr(u8)]
 pub enum ResponseTag {
