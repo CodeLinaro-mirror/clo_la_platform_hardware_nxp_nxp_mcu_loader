@@ -293,7 +293,7 @@ impl<T: Transport> Device<T> {
         let hdr_crc = u16::from_le_bytes(packet.data[8..10].try_into().unwrap());
 
         // Validate CRC
-        let calc_crc = Crc::calculate(&packet.data[0..8]);
+        let calc_crc = CRC.checksum(&packet.data[0..8]);
         if calc_crc != hdr_crc {
             // TODO: specific error
             bail!(
@@ -567,13 +567,13 @@ impl SyncPacket {
 // "The CRC is computed over each byte in the framing packet header, excluding the crc16 field
 // itself, plus all of the payload bytes. The CRC algorithm is the XMODEM variant of CRC-16."
 // poly=0x1021 init=0x0000 refin=false refout=false xorout=0x0000 check=0x31c3
-type Crc = crc16::State<crc16::XMODEM>;
+const CRC: crc::Crc<u16> = crc::Crc::<u16>::new(&crc::CRC_16_XMODEM);
 
 fn framing_packet_crc(header: &[u8], payload: &[u8]) -> u16 {
-    let mut state = Crc::new();
-    state.update(&header[0..4]);
-    state.update(payload);
-    state.get()
+    let mut digest = CRC.digest();
+    digest.update(&header[0..4]);
+    digest.update(payload);
+    digest.finalize()
 }
 
 #[derive(Debug)]
