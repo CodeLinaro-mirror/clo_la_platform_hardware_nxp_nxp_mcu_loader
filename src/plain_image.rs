@@ -12,7 +12,7 @@ pub struct PlainImage {
 
 impl PlainImage {
     /// Read a plain image from a local file path.
-    pub fn read<P: AsRef<Path>>(path: P) -> Result<Self> {
+    pub fn read(path: impl AsRef<Path>) -> Result<Self> {
         let data = std::fs::read(path)?;
         if data.len() < MIN_IMAGE_SIZE {
             bail!(
