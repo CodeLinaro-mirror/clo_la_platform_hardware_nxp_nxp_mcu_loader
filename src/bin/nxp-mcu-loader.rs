@@ -16,7 +16,7 @@ macro_rules! clap_enum_variants {
 }
 
 #[derive(Debug, Parser)]
-#[command(version, about)]
+#[command()]
 struct Cli {
     #[clap(flatten)]
     spi_opts: SpiOpts,
