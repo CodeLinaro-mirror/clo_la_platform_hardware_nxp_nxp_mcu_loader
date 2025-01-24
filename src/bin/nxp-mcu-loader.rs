@@ -368,7 +368,6 @@ impl std::str::FromStr for ExtraData {
 mod tests {
     use super::*;
     use std::str::FromStr as _;
-    use test_log::test;
 
     #[test]
     fn extra_data_from_str_empty() -> Result<()> {

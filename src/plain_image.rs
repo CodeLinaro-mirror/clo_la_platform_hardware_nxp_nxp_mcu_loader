@@ -88,7 +88,6 @@ const MIN_IMAGE_SIZE: usize = MIN_VECTOR_COUNT * size_of::<u32>();
 mod tests {
     use super::*;
     use std::io::Write;
-    use test_log::test;
 
     fn fake_image(data: &[u8]) -> Result<tempfile::NamedTempFile> {
         let mut temp_file = tempfile::Builder::new()

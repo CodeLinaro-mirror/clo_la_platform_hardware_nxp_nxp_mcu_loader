@@ -16,7 +16,6 @@ num_enum = "0.7"
 spidev = "0.6"
 strum = "0.25"
 strum_macros = "0.25"
-test-log = "0.2"
 
 [dev-dependencies]
 tempfile = "3.15"

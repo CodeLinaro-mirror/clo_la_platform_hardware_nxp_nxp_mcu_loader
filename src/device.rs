@@ -602,7 +602,16 @@ mod tests {
     use super::*;
     use std::collections::VecDeque;
     use std::io;
-    use test_log::test;
+
+    fn init_logger() {
+        let _ = env_logger::builder()
+            // Include all events in tests
+            .filter_level(log::LevelFilter::max())
+            // Ensure events are captured by `cargo test`
+            .is_test(true)
+            // Ignore errors initializing the logger if tests race to configure it
+            .try_init();
+    }
 
     #[derive(Default)]
     struct TestTransport {
@@ -687,6 +696,8 @@ mod tests {
 
     #[test]
     fn read_sync_packet_works() -> Result<()> {
+        init_logger();
+
         let mut device = Device::new(TestTransport::new());
         device.transport_mut().push_ack();
 
@@ -698,6 +709,8 @@ mod tests {
 
     #[test]
     fn read_sync_packet_handles_bad_start_byte() -> Result<()> {
+        init_logger();
+
         let mut device = Device::new(TestTransport::new());
         device
             .transport_mut()
@@ -712,6 +725,8 @@ mod tests {
 
     #[test]
     fn read_sync_packet_handles_duplicate_start() -> Result<()> {
+        init_logger();
+
         let mut device = Device::new(TestTransport::new());
         device
             .transport_mut()
@@ -726,6 +741,8 @@ mod tests {
 
     #[test]
     fn read_ack_works() -> Result<()> {
+        init_logger();
+
         let mut device = Device::new(TestTransport::new());
         device.transport_mut().push_ack();
 
@@ -736,6 +753,8 @@ mod tests {
 
     #[test]
     fn write_ack_works() -> Result<()> {
+        init_logger();
+
         let mut device = Device::new(TestTransport::new());
 
         device.write_ack()?;
@@ -746,6 +765,8 @@ mod tests {
 
     #[test]
     fn ping_works() -> Result<()> {
+        init_logger();
+
         let mut device = Device::new(TestTransport::new());
 
         // RT500RM Figure 56. Ping Packet Protocol Sequence
@@ -767,6 +788,8 @@ mod tests {
 
     #[test]
     fn ping_detects_bad_crc() -> Result<()> {
+        init_logger();
+
         let mut device = Device::new(TestTransport::new());
 
         // RT500RM Figure 56. Ping Packet Protocol Sequence
@@ -796,6 +819,8 @@ mod tests {
 
     #[test]
     fn read_framing_packet_works() -> Result<()> {
+        init_logger();
+
         let mut device = Device::new(TestTransport::new());
         device.transport_mut().push_for_read(&[0; 4]); // Make it work for it!
         device
@@ -813,6 +838,8 @@ mod tests {
 
     #[test]
     fn read_framing_packet_detects_incorrect_packet_type() -> Result<()> {
+        init_logger();
+
         let mut device = Device::new(TestTransport::new());
 
         device.transport_mut().push_for_read(&[
@@ -831,6 +858,8 @@ mod tests {
 
     #[test]
     fn read_framing_packet_detects_bad_crc() -> Result<()> {
+        init_logger();
+
         let mut device = Device::new(TestTransport::new());
         device.transport_mut().push_for_read(&[
             0x00, 0x00, 0x00, 0x00, // Make it work for it!
@@ -851,6 +880,8 @@ mod tests {
 
     #[test]
     fn write_framing_packet_works() -> Result<()> {
+        init_logger();
+
         let mut device = Device::new(TestTransport::new());
 
         device.write_framing_packet(FramingPacketType::Data, &TEST_DATA)?;
@@ -872,6 +903,8 @@ mod tests {
 
     #[test]
     fn write_command_flags_works() -> Result<()> {
+        init_logger();
+
         let mut device = Device::new(TestTransport::new());
 
         device.write_command_flags(CommandTag::FillMemory, 0, &TEST_FILL_MEMORY_PARAMS)?;
@@ -884,6 +917,8 @@ mod tests {
 
     #[test]
     fn send_command_works() -> Result<()> {
+        init_logger();
+
         let mut device = Device::new(TestTransport::new());
 
         device.transport_mut().push_ack();
@@ -903,6 +938,8 @@ mod tests {
 
     #[test]
     fn read_response_works() -> Result<()> {
+        init_logger();
+
         let mut device = Device::new(TestTransport::new());
 
         // RT500RM Figure 66. Protocol sequence for Call command
@@ -920,6 +957,8 @@ mod tests {
 
     #[test]
     fn read_generic_response_works() -> Result<()> {
+        init_logger();
+
         let mut device = Device::new(TestTransport::new());
 
         // RT500RM Figure 66. Protocol sequence for Call command
@@ -936,6 +975,8 @@ mod tests {
 
     #[test]
     fn get_property_works() -> Result<()> {
+        init_logger();
+
         // GetProperty(MaxPacketSize)
         const EXPECTED_GET_PROP_COMMAND: [u8; 14] = [
             0x5a, 0xa4, 0x08, 0x00, 0xd8, 0xbc, 0x07, 0x00, 0x00, 0x01, 0x0B, 0x00, 0x00, 0x00,
@@ -964,6 +1005,8 @@ mod tests {
 
     #[test]
     fn set_property_works() -> Result<()> {
+        init_logger();
+
         // RT500RM Figure 60. Parameters for SetProperty Command
         // (with corrected CRC in response)
         const EXPECTED_SET_PROP_COMMAND: [u8; 18] = [
@@ -992,6 +1035,8 @@ mod tests {
 
     #[test]
     fn write_memory_works() -> Result<()> {
+        init_logger();
+
         // RT500RM Figure 64. Protocol Sequence for WriteMemory Command
         const ADDRESS: u32 = 0x20000400;
 
@@ -1029,6 +1074,8 @@ mod tests {
 
     #[test]
     fn execute_works() -> Result<()> {
+        init_logger();
+
         const ADDRESS: u32 = 0x95aa1;
         const ARGUMENT: u32 = 0x80000;
         const STACK_PTR: u32 = 0x20500000;
