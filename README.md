@@ -5,5 +5,5 @@ bootloader / in-system-programming (ISP) protocol. Its purpose is to load code
 and configuration onto an NXP MCU.
 
 The goal of this project is to provide a package that builds both:
-* Standalone, using Cargo (supported initially)
-* As part of Android, using Soong (not yet implemented)
+* Standalone, using Cargo
+* As part of Android, using Soong
