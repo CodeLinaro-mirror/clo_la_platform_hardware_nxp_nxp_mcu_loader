@@ -1,0 +1,7 @@
+{
+  "presubmit": [
+    {
+      "name": "libnxp_mcu_loader_unit_tests"
+    }
+  ]
+}
