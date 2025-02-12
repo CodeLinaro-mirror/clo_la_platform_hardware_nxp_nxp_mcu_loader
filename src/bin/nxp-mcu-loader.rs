@@ -1,6 +1,6 @@
 use anyhow::{anyhow, bail, Context as _, Result};
 use clap::{Args, Parser, Subcommand};
-use nxp_mcu_loader::device::{Device, PropertyTag};
+use nxp_mcu_loader::device::{Device, PropertyTag, Transport};
 use nxp_mcu_loader::plain_image::PlainImage;
 use nxp_mcu_loader::spi::SpiTransport;
 use std::process::ExitCode;
@@ -85,8 +85,9 @@ fn main() -> ExitCode {
 fn run() -> Result<()> {
     let args = Cli::parse();
 
-    let transport =
-        SpiTransport::new(args.spi_opts.dev, args.spi_opts.speed).context("Initializing spidev")?;
+    let transport: Box<dyn Transport> = Box::new(
+        SpiTransport::new(args.spi_opts.dev, args.spi_opts.speed).context("Initializing spidev")?,
+    );
 
     let mut device = Device::new(transport);
 
@@ -108,7 +109,12 @@ fn run() -> Result<()> {
             .context("Setting IRQ notifier pin")?;
 
         // Then tell our SPI transport to respect it.
-        device.transport_mut().set_irq_line(&irq_line)?;
+        // In the future, we might use another trait for set_irq_line().
+        device
+            .transport_mut()
+            .downcast_mut::<SpiTransport>()
+            .unwrap()
+            .set_irq_line(&irq_line)?;
 
         // Verify it works before going any further.
         device.ping().context("Verifying irq line")?;
