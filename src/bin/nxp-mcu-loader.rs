@@ -48,7 +48,7 @@ enum Commands {
     /// Gets the value(s) of a property
     GetProperty {
         /// The property to get
-        #[arg(ignore_case=true, value_parser = clap_enum_variants!(PropertyTag))]
+        #[arg(value_parser = clap_enum_variants!(PropertyTag))]
         prop: PropertyTag,
     },
 
