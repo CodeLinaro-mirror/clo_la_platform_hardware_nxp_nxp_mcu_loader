@@ -7,6 +7,8 @@ use std::time::{Duration, Instant};
 
 const GPIO_CONSUMER_LABEL: &str = "nxp_mcu_loader";
 
+pub const DEFAULT_SPEED_HZ: u32 = 1_000_000; // 1 MHz
+
 // RT500RM 18.7.2.9.1 SPI In-System Programming - Introduction
 // "The application processor (namely, host) can use the feature nIRQ pin to improve the
 // communication performance between it and the boot ROM, which can be enabled by the SetProperty
@@ -61,7 +63,9 @@ impl Transport for SpiTransport {
 }
 
 impl SpiTransport {
-    pub fn new(path: impl AsRef<Path>, max_speed_hz: u32) -> io::Result<Self> {
+    pub fn new(path: impl AsRef<Path>, max_speed_hz: Option<u32>) -> io::Result<Self> {
+        let max_speed_hz = max_speed_hz.unwrap_or(DEFAULT_SPEED_HZ);
+
         log::info!("Opening {} @ {} Hz", path.as_ref().display(), max_speed_hz);
         let mut spi = Spidev::open(path)?;
 
