@@ -1,8 +1,9 @@
+pub use crate::protocol::PropertyTag;
 use crate::protocol::{
     CommandTag, FramingPacketType, ResponseTag, COMMAND_FLAG_HAS_DATA, COMMAND_MAX_PARAMS,
     FRAMING_HEADER_SIZE, MIN_MAX_PACKET_SIZE, START_BYTE,
 };
-use crate::transport::Transport;
+pub use crate::transport::Transport;
 use anyhow::{anyhow, bail, Context as _, Result};
 use std::fmt;
 use std::thread;
@@ -10,17 +11,15 @@ use std::time::Duration;
 
 // TODO(jrreinhart): Replace anyhow errors with custom error types using thiserror.
 
-pub use crate::protocol::PropertyTag;
-
 /// Represents a connected target device running the NXP MCU bootloader.
-pub struct Device<T: Transport> {
-    transport: T,
+pub struct Device {
+    transport: Box<dyn Transport>,
     max_packet_size: usize,
 }
 
 // Public API
-impl<T: Transport> Device<T> {
-    pub fn new(transport: T) -> Self {
+impl Device {
+    pub fn new(transport: Box<dyn Transport>) -> Self {
         Device {
             transport,
             // Initial max packet size is the minimum boot ROM packet size.
@@ -29,12 +28,12 @@ impl<T: Transport> Device<T> {
         }
     }
 
-    pub fn transport(&self) -> &T {
-        &self.transport
+    pub fn transport(&self) -> &dyn Transport {
+        &*self.transport
     }
 
-    pub fn transport_mut(&mut self) -> &mut T {
-        &mut self.transport
+    pub fn transport_mut(&mut self) -> &mut dyn Transport {
+        &mut *self.transport
     }
 
     pub fn init(&mut self) -> Result<()> {
@@ -177,7 +176,7 @@ impl<T: Transport> Device<T> {
 }
 
 // Internal functions
-impl<T: Transport> Device<T> {
+impl Device {
     const READ_START_ATTEMPTS: usize = 10;
 
     /// Reads a packet which starts with a sync byte and a packet type.
@@ -694,12 +693,25 @@ mod tests {
         }
     }
 
+    impl Device {
+        fn new_test() -> Self {
+            let transport = Box::new(TestTransport::new());
+            Device::new(transport)
+        }
+
+        fn test_transport(&mut self) -> &mut TestTransport {
+            self.transport_mut()
+                .downcast_mut::<TestTransport>()
+                .unwrap()
+        }
+    }
+
     #[test]
     fn read_sync_packet_works() -> Result<()> {
         init_logger();
 
-        let mut device = Device::new(TestTransport::new());
-        device.transport_mut().push_ack();
+        let mut device = Device::new_test();
+        device.test_transport().push_ack();
 
         let packet = device.read_sync_packet(2)?;
         packet.check_packet_type(FramingPacketType::Ack)?;
@@ -711,10 +723,10 @@ mod tests {
     fn read_sync_packet_handles_bad_start_byte() -> Result<()> {
         init_logger();
 
-        let mut device = Device::new(TestTransport::new());
+        let mut device = Device::new_test();
         device
-            .transport_mut()
-            .push_for_read(&[0x66; Device::<TestTransport>::READ_START_ATTEMPTS]);
+            .test_transport()
+            .push_for_read(&[0x66; Device::READ_START_ATTEMPTS]);
 
         let result = device.read_sync_packet(2);
         assert!(result.is_err());
@@ -727,9 +739,9 @@ mod tests {
     fn read_sync_packet_handles_duplicate_start() -> Result<()> {
         init_logger();
 
-        let mut device = Device::new(TestTransport::new());
+        let mut device = Device::new_test();
         device
-            .transport_mut()
+            .test_transport()
             .push_for_read(&[0x00, 0x00, 0x5a, 0x5a]);
 
         let result = device.read_sync_packet(2);
@@ -743,8 +755,8 @@ mod tests {
     fn read_ack_works() -> Result<()> {
         init_logger();
 
-        let mut device = Device::new(TestTransport::new());
-        device.transport_mut().push_ack();
+        let mut device = Device::new_test();
+        device.test_transport().push_ack();
 
         device.read_ack()?;
 
@@ -755,10 +767,10 @@ mod tests {
     fn write_ack_works() -> Result<()> {
         init_logger();
 
-        let mut device = Device::new(TestTransport::new());
+        let mut device = Device::new_test();
 
         device.write_ack()?;
-        device.transport_mut().assert_ack_written();
+        device.test_transport().assert_ack_written();
 
         Ok(())
     }
@@ -767,16 +779,16 @@ mod tests {
     fn ping_works() -> Result<()> {
         init_logger();
 
-        let mut device = Device::new(TestTransport::new());
+        let mut device = Device::new_test();
 
         // RT500RM Figure 56. Ping Packet Protocol Sequence
         device
-            .transport_mut()
+            .test_transport()
             .push_for_read(&[0x5a, 0xa7, 0x00, 0x02, 0x01, 0x50, 0x00, 0x00, 0xaa, 0xea]);
 
         let resp = device.ping()?;
 
-        device.transport_mut().assert_written(&[0x5a, 0xa6]);
+        device.test_transport().assert_written(&[0x5a, 0xa6]);
 
         assert_eq!(resp.protocol_name, 'P');
         assert_eq!(resp.protocol_major, 1);
@@ -790,11 +802,11 @@ mod tests {
     fn ping_detects_bad_crc() -> Result<()> {
         init_logger();
 
-        let mut device = Device::new(TestTransport::new());
+        let mut device = Device::new_test();
 
         // RT500RM Figure 56. Ping Packet Protocol Sequence
         device
-            .transport_mut()
+            .test_transport()
             .push_for_read(&[0x5a, 0xa7, 0x00, 0x02, 0x01, 0x50, 0x00, 0x00, 0xdd, 0xba]);
 
         let result = device.ping();
@@ -821,17 +833,17 @@ mod tests {
     fn read_framing_packet_works() -> Result<()> {
         init_logger();
 
-        let mut device = Device::new(TestTransport::new());
-        device.transport_mut().push_for_read(&[0; 4]); // Make it work for it!
+        let mut device = Device::new_test();
+        device.test_transport().push_for_read(&[0; 4]); // Make it work for it!
         device
-            .transport_mut()
+            .test_transport()
             .push_for_read(&TEST_DATA_FRAMING_HEADER);
-        device.transport_mut().push_for_read(&TEST_DATA);
+        device.test_transport().push_for_read(&TEST_DATA);
 
         let data = device.read_framing_packet(FramingPacketType::Data)?;
         assert_eq!(data, &TEST_DATA);
 
-        device.transport_mut().assert_ack_written();
+        device.test_transport().assert_ack_written();
 
         Ok(())
     }
@@ -840,9 +852,9 @@ mod tests {
     fn read_framing_packet_detects_incorrect_packet_type() -> Result<()> {
         init_logger();
 
-        let mut device = Device::new(TestTransport::new());
+        let mut device = Device::new_test();
 
-        device.transport_mut().push_for_read(&[
+        device.test_transport().push_for_read(&[
             0x5a, // Start
             0x66, // Packet Type: (0x66 is bogus)
             0x00, 0x00, // Length: 16
@@ -860,8 +872,8 @@ mod tests {
     fn read_framing_packet_detects_bad_crc() -> Result<()> {
         init_logger();
 
-        let mut device = Device::new(TestTransport::new());
-        device.transport_mut().push_for_read(&[
+        let mut device = Device::new_test();
+        device.test_transport().push_for_read(&[
             0x00, 0x00, 0x00, 0x00, // Make it work for it!
             // RT500RM 18.7.2.7.7 WriteMemory command
             0x5a, // Start
@@ -869,7 +881,7 @@ mod tests {
             0x10, 0x00, // Length: 16
             0xdd, 0xba, // CRC: 0xBADD (wrong, should be 0x8425)
         ]);
-        device.transport_mut().push_for_read(&TEST_DATA);
+        device.test_transport().push_for_read(&TEST_DATA);
 
         let result = device.read_framing_packet(FramingPacketType::Data);
         assert!(result.is_err());
@@ -882,14 +894,14 @@ mod tests {
     fn write_framing_packet_works() -> Result<()> {
         init_logger();
 
-        let mut device = Device::new(TestTransport::new());
+        let mut device = Device::new_test();
 
         device.write_framing_packet(FramingPacketType::Data, &TEST_DATA)?;
 
         device
-            .transport_mut()
+            .test_transport()
             .assert_written(&TEST_DATA_FRAMING_HEADER);
-        device.transport_mut().assert_written(&TEST_DATA);
+        device.test_transport().assert_written(&TEST_DATA);
 
         Ok(())
     }
@@ -905,11 +917,11 @@ mod tests {
     fn write_command_flags_works() -> Result<()> {
         init_logger();
 
-        let mut device = Device::new(TestTransport::new());
+        let mut device = Device::new_test();
 
         device.write_command_flags(CommandTag::FillMemory, 0, &TEST_FILL_MEMORY_PARAMS)?;
         device
-            .transport_mut()
+            .test_transport()
             .assert_written(&TEST_FILL_MEMORY_COMMAND);
 
         Ok(())
@@ -919,13 +931,13 @@ mod tests {
     fn send_command_works() -> Result<()> {
         init_logger();
 
-        let mut device = Device::new(TestTransport::new());
+        let mut device = Device::new_test();
 
-        device.transport_mut().push_ack();
+        device.test_transport().push_ack();
 
         device.send_command(CommandTag::FillMemory, &TEST_FILL_MEMORY_PARAMS)?;
         device
-            .transport_mut()
+            .test_transport()
             .assert_written(&TEST_FILL_MEMORY_COMMAND);
 
         Ok(())
@@ -940,17 +952,17 @@ mod tests {
     fn read_response_works() -> Result<()> {
         init_logger();
 
-        let mut device = Device::new(TestTransport::new());
+        let mut device = Device::new_test();
 
         // RT500RM Figure 66. Protocol sequence for Call command
         device
-            .transport_mut()
+            .test_transport()
             .push_for_read(&TEST_CALL_COMMAND_RESPONSE);
 
         let resp = device.read_response(ResponseTag::GenericResponse)?;
         assert_eq!(resp, &[0, 10]);
 
-        device.transport_mut().assert_ack_written();
+        device.test_transport().assert_ack_written();
 
         Ok(())
     }
@@ -959,16 +971,16 @@ mod tests {
     fn read_generic_response_works() -> Result<()> {
         init_logger();
 
-        let mut device = Device::new(TestTransport::new());
+        let mut device = Device::new_test();
 
         // RT500RM Figure 66. Protocol sequence for Call command
         device
-            .transport_mut()
+            .test_transport()
             .push_for_read(&TEST_CALL_COMMAND_RESPONSE);
 
         device.read_generic_response(CommandTag::Call)?;
 
-        device.transport_mut().assert_ack_written();
+        device.test_transport().assert_ack_written();
 
         Ok(())
     }
@@ -986,17 +998,17 @@ mod tests {
             0x00, 0x02, 0x00, 0x00,
         ];
 
-        let mut device = Device::new(TestTransport::new());
+        let mut device = Device::new_test();
 
-        device.transport_mut().push_ack(); // Ack the GetProperty command
-        device.transport_mut().push_for_read(&GET_PROP_RESPONSE);
+        device.test_transport().push_ack(); // Ack the GetProperty command
+        device.test_transport().push_for_read(&GET_PROP_RESPONSE);
 
         let result = device.get_property_single(PropertyTag::MaxPacketSize)?;
 
         device
-            .transport_mut()
+            .test_transport()
             .assert_written(&EXPECTED_GET_PROP_COMMAND);
-        device.transport_mut().assert_ack_written();
+        device.test_transport().assert_ack_written();
 
         assert_eq!(result, 0x200);
 
@@ -1018,17 +1030,17 @@ mod tests {
             0x0c, 0x00, 0x00, 0x00,
         ];
 
-        let mut device = Device::new(TestTransport::new());
+        let mut device = Device::new_test();
 
-        device.transport_mut().push_ack(); // Ack the SetProperty command
-        device.transport_mut().push_for_read(&SET_PROP_RESPONSE);
+        device.test_transport().push_ack(); // Ack the SetProperty command
+        device.test_transport().push_for_read(&SET_PROP_RESPONSE);
 
         device.set_property(PropertyTag::VerifyWrites, 1)?;
 
         device
-            .transport_mut()
+            .test_transport()
             .assert_written(&EXPECTED_SET_PROP_COMMAND);
-        device.transport_mut().assert_ack_written();
+        device.test_transport().assert_ack_written();
 
         Ok(())
     }
@@ -1050,24 +1062,24 @@ mod tests {
             0x04, 0x00, 0x00, 0x00,
         ];
 
-        let mut device = Device::new(TestTransport::new());
+        let mut device = Device::new_test();
 
-        device.transport_mut().push_ack(); // Ack the WriteMemory command
-        device.transport_mut().push_for_read(&GENERIC_RESPONSE); // Initial
-        device.transport_mut().push_ack(); // Ack the data packet
-        device.transport_mut().push_for_read(&GENERIC_RESPONSE); // Final
+        device.test_transport().push_ack(); // Ack the WriteMemory command
+        device.test_transport().push_for_read(&GENERIC_RESPONSE); // Initial
+        device.test_transport().push_ack(); // Ack the data packet
+        device.test_transport().push_for_read(&GENERIC_RESPONSE); // Final
 
         device.write_memory(&TEST_DATA, ADDRESS, Some(0x0))?;
 
         device
-            .transport_mut()
+            .test_transport()
             .assert_written(&EXPECTED_WRITE_MEM_COMMAND);
-        device.transport_mut().assert_ack_written(); // Ack the initial generic response
+        device.test_transport().assert_ack_written(); // Ack the initial generic response
         device
-            .transport_mut()
+            .test_transport()
             .assert_written(&TEST_DATA_FRAMING_HEADER);
-        device.transport_mut().assert_written(&TEST_DATA);
-        device.transport_mut().assert_ack_written(); // Ack the final generic response
+        device.test_transport().assert_written(&TEST_DATA);
+        device.test_transport().assert_ack_written(); // Ack the final generic response
 
         Ok(())
     }
@@ -1088,15 +1100,17 @@ mod tests {
             0x09, 0x00, 0x00, 0x00,
         ];
 
-        let mut device = Device::new(TestTransport::new());
+        let mut device = Device::new_test();
 
-        device.transport_mut().push_ack(); // Ack the Execute command
-        device.transport_mut().push_for_read(&GENERIC_RESPONSE);
+        device.test_transport().push_ack(); // Ack the Execute command
+        device.test_transport().push_for_read(&GENERIC_RESPONSE);
 
         device.execute(ADDRESS, ARGUMENT, STACK_PTR)?;
 
-        device.transport_mut().assert_written(&EXPECTED_EXECUTE_CMD);
-        device.transport_mut().assert_ack_written(); // Ack the generic response
+        device
+            .test_transport()
+            .assert_written(&EXPECTED_EXECUTE_CMD);
+        device.test_transport().assert_ack_written(); // Ack the generic response
 
         Ok(())
     }

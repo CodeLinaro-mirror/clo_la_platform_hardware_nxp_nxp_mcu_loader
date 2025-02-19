@@ -24,6 +24,7 @@ rust_defaults {
     rustlibs: [
         "libanyhow",
         "libcrc",
+        "libdowncast_rs",
         "libgpio_cdev",
         "liblog_rust",
         "libnum_enum",
