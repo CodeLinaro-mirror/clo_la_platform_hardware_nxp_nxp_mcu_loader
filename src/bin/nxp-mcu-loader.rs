@@ -32,8 +32,8 @@ struct SpiOpts {
     dev: std::path::PathBuf,
 
     /// The frequency (in Hz) at which the SPI clock is to run.
-    #[arg(long, short, default_value_t = 10000000)]
-    speed: u32,
+    #[arg(long, short)]
+    speed: Option<u32>,
 
     /// Optional IRQn pin connection, e.g.: "/dev/gpiochip0,13:PIO0_7"
     #[arg(long, short)]
