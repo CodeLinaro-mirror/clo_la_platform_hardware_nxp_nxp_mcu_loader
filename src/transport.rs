@@ -1,8 +1,9 @@
+use downcast_rs::{impl_downcast, Downcast};
 use std::io;
 
 /// Represents the transport by which a target device can be communicated with,
 /// e.g. SPI, I2C, UART.
-pub trait Transport {
+pub trait Transport: Downcast {
     /// Reads data from the target device.
     fn read(&mut self, buf: &mut [u8]) -> io::Result<()>;
 
@@ -21,3 +22,4 @@ pub trait Transport {
     /// write().
     fn is_polling(&self) -> bool;
 }
+impl_downcast!(Transport);
