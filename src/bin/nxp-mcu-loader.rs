@@ -1,6 +1,6 @@
 use anyhow::{anyhow, bail, Context as _, Result};
-use clap::{Args, Parser, Subcommand};
-use nxp_mcu_loader::device::{Device, PropertyTag};
+use clap::{CommandFactory, Parser, Subcommand, ValueEnum};
+use nxp_mcu_loader::device::{Device, PropertyTag, Transport};
 use nxp_mcu_loader::plain_image::PlainImage;
 use nxp_mcu_loader::spi::SpiTransport;
 use std::process::ExitCode;
@@ -18,26 +18,33 @@ macro_rules! clap_enum_variants {
 #[derive(Debug, Parser)]
 #[command()]
 struct Cli {
-    #[clap(flatten)]
-    spi_opts: SpiOpts,
+    /// The type of transport / interface to use.
+    #[arg(
+        long("transport"),
+        short('t'),
+        value_name = "TYPE",
+        ignore_case = true,
+        value_enum
+    )]
+    transport_type: TransportType,
+
+    /// The device path to use, e.g.
+    ///   -t spi  -d /dev/spidev0.0
+    #[arg(long("device"), short('d'), value_name = "PATH", verbatim_doc_comment)]
+    device: std::path::PathBuf,
+
+    /// The speed at which the transport should run:
+    ///   SPI clock frequency (Hz)
+    #[arg(long, short, verbatim_doc_comment)]
+    speed: Option<u32>,
+
+    /// Optional IRQn pin connection, e.g.: "/dev/gpiochip0,13:PIO0_7"
+    ///   Only valid with -t spi
+    #[arg(long, short, verbatim_doc_comment)]
+    irq_pin: Option<GpioConnection>,
 
     #[command(subcommand)]
     command: Commands,
-}
-
-#[derive(Debug, Args)]
-struct SpiOpts {
-    /// The SPI device to use, e.g. /dev/spidev0.0
-    #[arg(long, short)]
-    dev: std::path::PathBuf,
-
-    /// The frequency (in Hz) at which the SPI clock is to run.
-    #[arg(long, short, default_value_t = 10000000)]
-    speed: u32,
-
-    /// Optional IRQn pin connection, e.g.: "/dev/gpiochip0,13:PIO0_7"
-    #[arg(long, short)]
-    irq_pin: Option<GpioConnection>,
 }
 
 #[derive(Debug, Subcommand)]
@@ -48,7 +55,7 @@ enum Commands {
     /// Gets the value(s) of a property
     GetProperty {
         /// The property to get
-        #[arg(ignore_case=true, value_parser = clap_enum_variants!(PropertyTag))]
+        #[arg(value_parser = clap_enum_variants!(PropertyTag))]
         prop: PropertyTag,
     },
 
@@ -82,17 +89,38 @@ fn main() -> ExitCode {
     }
 }
 
-fn run() -> Result<()> {
+fn parse_args() -> Cli {
     let args = Cli::parse();
 
-    let transport =
-        SpiTransport::new(args.spi_opts.dev, args.spi_opts.speed).context("Initializing spidev")?;
+    if args.irq_pin.is_some() && !args.transport_type.supports_irq_pin() {
+        let mut cmd = Cli::command();
+        cmd.error(
+            clap::error::ErrorKind::ArgumentConflict,
+            format!(
+                "--irq-pin is not usable with --transport {:?}",
+                args.transport_type
+            ),
+        )
+        .exit();
+    }
+
+    args
+}
+
+fn run() -> Result<()> {
+    let args = parse_args();
+
+    let transport: Box<dyn Transport> = match args.transport_type {
+        TransportType::Spi => {
+            Box::new(SpiTransport::new(args.device, args.speed).context("Initializing spidev")?)
+        }
+    };
 
     let mut device = Device::new(transport);
 
     device.init().context("Device init")?;
 
-    if let Some(irq_pin) = args.spi_opts.irq_pin {
+    if let Some(irq_pin) = args.irq_pin {
         log::info!("Configuring IRQ pin: {}", irq_pin);
 
         // Open the GPIO chip and get the line.
@@ -108,7 +136,12 @@ fn run() -> Result<()> {
             .context("Setting IRQ notifier pin")?;
 
         // Then tell our SPI transport to respect it.
-        device.transport_mut().set_irq_line(&irq_line)?;
+        // In the future, we might use another trait for set_irq_line().
+        device
+            .transport_mut()
+            .downcast_mut::<SpiTransport>()
+            .unwrap() // Cannot fail thanks to TransportType::supports_irq_pin().
+            .set_irq_line(&irq_line)?;
 
         // Verify it works before going any further.
         device.ping().context("Verifying irq line")?;
@@ -177,6 +210,20 @@ fn run() -> Result<()> {
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////
 // CLI Types
+
+/// The type of transport (interface) to use to talk to the MCU.
+#[derive(ValueEnum, Clone, Copy, Debug)]
+enum TransportType {
+    Spi,
+}
+
+impl TransportType {
+    fn supports_irq_pin(self) -> bool {
+        match self {
+            TransportType::Spi => true,
+        }
+    }
+}
 
 /// A mapping between a GPIO chip + line on the local machine, and a GPIO port + pin on the MCU.
 #[derive(Clone, Debug)]
