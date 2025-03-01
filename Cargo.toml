@@ -9,10 +9,12 @@ edition = "2021"
 anyhow = "1.0"
 clap = { version = "4.5", features = ["derive"] }
 crc = "3.2"
+downcast-rs = "2.0"
 env_logger = "0.11"
 gpio-cdev = "0.6"
 log = "0.4"
 num_enum = "0.7"
+serialport = { version = "4.7", default-features = false }
 spidev = "0.6"
 strum = "0.25"
 strum_macros = "0.25"
