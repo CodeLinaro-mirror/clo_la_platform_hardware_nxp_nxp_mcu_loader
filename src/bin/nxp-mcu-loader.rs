@@ -3,7 +3,6 @@ use clap::{CommandFactory, Parser, Subcommand, ValueEnum};
 use nxp_mcu_loader::device::{Device, PropertyTag, Transport};
 use nxp_mcu_loader::plain_image::PlainImage;
 use nxp_mcu_loader::spi::SpiTransport;
-use nxp_mcu_loader::uart::UartTransport;
 use std::process::ExitCode;
 use std::time::Instant;
 
@@ -30,13 +29,11 @@ struct Cli {
     transport_type: TransportType,
 
     /// The device path to use, e.g.
-    ///   -t uart -d /dev/ttyS0
     ///   -t spi  -d /dev/spidev0.0
     #[arg(long("device"), short('d'), value_name = "PATH", verbatim_doc_comment)]
     device: std::path::PathBuf,
 
     /// The speed at which the transport should run:
-    ///   UART baud rate
     ///   SPI clock frequency (Hz)
     #[arg(long, short, verbatim_doc_comment)]
     speed: Option<u32>,
@@ -116,9 +113,6 @@ fn run() -> Result<()> {
     let transport: Box<dyn Transport> = match args.transport_type {
         TransportType::Spi => {
             Box::new(SpiTransport::new(args.device, args.speed).context("Initializing spidev")?)
-        }
-        TransportType::Uart => {
-            Box::new(UartTransport::new(args.device, args.speed).context("Initializing uart")?)
         }
     };
 
@@ -221,14 +215,12 @@ fn run() -> Result<()> {
 #[derive(ValueEnum, Clone, Copy, Debug)]
 enum TransportType {
     Spi,
-    Uart,
 }
 
 impl TransportType {
     fn supports_irq_pin(self) -> bool {
         match self {
             TransportType::Spi => true,
-            TransportType::Uart => false,
         }
     }
 }

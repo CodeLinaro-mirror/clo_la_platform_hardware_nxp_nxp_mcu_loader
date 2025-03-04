@@ -28,7 +28,6 @@ rust_defaults {
         "libgpio_cdev",
         "liblog_rust",
         "libnum_enum",
-        "libserialport",
         "libspidev",
         "libstrum",
     ],
