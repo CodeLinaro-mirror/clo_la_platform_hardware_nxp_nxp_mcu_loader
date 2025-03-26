@@ -60,6 +60,21 @@ impl Transport for SpiTransport {
         // If we are not using the IRQn feature, then we are using polling mode.
         self.irq_line.is_none()
     }
+
+    fn set_irq_line(&mut self, line: &gpio_cdev::Line) -> io::Result<()> {
+        // TODO: Change to line.events(..., EventRequestFlags::BOTH_EDGES, ...) and handle events,
+        // taking stale events into consideration.
+        let irq_line = line
+            .request(gpio_cdev::LineRequestFlags::INPUT, 0, GPIO_CONSUMER_LABEL)
+            .map_err(|err| {
+                io::Error::new(
+                    io::ErrorKind::Other,
+                    format!("Error opening GPIO line event handle: {}", err),
+                )
+            })?;
+        self.irq_line = Some(irq_line);
+        Ok(())
+    }
 }
 
 impl SpiTransport {
@@ -82,21 +97,6 @@ impl SpiTransport {
             spi,
             irq_line: None,
         })
-    }
-
-    pub fn set_irq_line(&mut self, line: &gpio_cdev::Line) -> io::Result<()> {
-        // TODO: Change to line.events(..., EventRequestFlags::BOTH_EDGES, ...) and handle events,
-        // taking stale events into consideration.
-        let irq_line = line
-            .request(gpio_cdev::LineRequestFlags::INPUT, 0, GPIO_CONSUMER_LABEL)
-            .map_err(|err| {
-                io::Error::new(
-                    io::ErrorKind::Other,
-                    format!("Error opening GPIO line event handle: {}", err),
-                )
-            })?;
-        self.irq_line = Some(irq_line);
-        Ok(())
     }
 
     fn wait_for_read(&mut self) -> io::Result<()> {

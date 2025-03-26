@@ -21,5 +21,13 @@ pub trait Transport: Downcast {
     /// When this is true, the upper layer must perform appropriate delays before calling read() or
     /// write().
     fn is_polling(&self) -> bool;
+
+    fn set_irq_line(&mut self, line: &gpio_cdev::Line) -> io::Result<()> {
+        let _ = line;
+        Err(io::Error::new(
+            io::ErrorKind::Other,
+            "irq line not supported",
+        ))
+    }
 }
 impl_downcast!(Transport);
