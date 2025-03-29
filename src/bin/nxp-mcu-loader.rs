@@ -133,24 +133,9 @@ fn run() -> Result<()> {
         let mut chip = gpio_cdev::Chip::new(irq_pin.local.dev_path)?;
         let irq_line = chip.get_line(irq_pin.local.line_num)?;
 
-        // TODO(jrreinhart): Consider adding a method on Device to configure this in the
-        // appropriate order.
-
-        // First, configure the MCU to use the IRQ Notifier Pin.
         device
-            .set_irqn_pin(irq_pin.mcu.port, irq_pin.mcu.pin)
-            .context("Setting IRQ notifier pin")?;
-
-        // Then tell our SPI transport to respect it.
-        // In the future, we might use another trait for set_irq_line().
-        device
-            .transport_mut()
-            .downcast_mut::<SpiTransport>()
-            .unwrap() // Cannot fail thanks to TransportType::supports_irq_pin().
-            .set_irq_line(&irq_line)?;
-
-        // Verify it works before going any further.
-        device.ping().context("Verifying irq line")?;
+            .setup_irqn(irq_pin.mcu.port, irq_pin.mcu.pin, &irq_line)
+            .context("Configuring IRQ line")?
     }
 
     match args.command {

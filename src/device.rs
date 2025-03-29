@@ -163,6 +163,7 @@ impl Device {
         Ok(())
     }
 
+    /// Enables the IRQ notify function on the given port/pin tuple
     pub fn set_irqn_pin(&mut self, port: u8, pin: u8) -> Result<()> {
         // RT500RM 18.7.2.9 SPI In-System Programming
         // RT500RM 18.7.2.7.17 Supported properties in GetProperty and SetProperty
@@ -172,6 +173,32 @@ impl Device {
         // bit[31] enable
         let value: u32 = (1 << 31) | ((port as u32) << 8) | (pin as u32);
         self.set_property(PropertyTag::IrqNotifierPin, value)
+    }
+
+    /// Sets up the IRQ notify pin.
+    ///
+    /// This does two things:
+    ///
+    /// 1. Configures the MCU bootrom ISP to use the given port/pin for its IRQ notify output pin.
+    /// 2. Configures the host-side transport to watch for IRQ notifications on the gpio line.
+    ///
+    /// # Arguments
+    ///
+    /// * `port` - The MCU GPIO port number of the IRQ pin. E.g. for PIO0_7, this is 0.
+    /// * `pin` - The MCU GPIO pin number of the IRQ pin. E.g. for PIO0_7, this is 7.
+    /// * `irq_line` - The GPIO line to monitor for IRQ notifications.
+    pub fn setup_irqn(&mut self, port: u8, pin: u8, irq_line: &gpio_cdev::Line) -> Result<()> {
+        // First, configure the MCU to use the IRQ Notifier Pin.
+        self.set_irqn_pin(port, pin)
+            .context("Setting IRQ notifier pin")?;
+
+        // Then tell the transport to respect it.
+        self.transport.set_irq_line(irq_line)?;
+
+        // Verify it works before going any further.
+        self.ping().context("Verifying irq line")?;
+
+        Ok(())
     }
 }
 
