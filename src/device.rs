@@ -154,7 +154,65 @@ impl Device {
         Ok(())
     }
 
-    // TODO: read_memory()
+    pub fn read_memory(
+        &mut self,
+        address: u32,
+        byte_count: u32,
+        memory_id: Option<u32>,
+    ) -> Result<Vec<u8>> {
+        // TODO: Check initialized
+
+        const COMMAND: CommandTag = CommandTag::ReadMemory;
+
+        // RT500RM Figure 63. Command sequence for ReadMemory
+
+        // Write command
+        let mut args: Vec<u32> = vec![address, byte_count];
+        if let Some(memory_id) = memory_id {
+            args.push(memory_id)
+        }
+        self.send_command(COMMAND, &args)?;
+
+        // Read ReadMemoryResponse
+        // RT500RM Table 108. ReadMemoryResponse Parameters
+        let response = self.read_response_expect_data(ResponseTag::ReadMemoryResponse, true)?;
+
+        // "The parameter count set to 2 for the status code and the data byte count parameters"
+        if response.len() != 2 {
+            bail!("Unexpected response param count: {}", response.len());
+        }
+
+        let status_code: u32 = response[0];
+        if status_code != 0 {
+            bail!("Command returned status {status_code}");
+        }
+
+        let ret_byte_count = response[1] as usize;
+        if ret_byte_count > byte_count as usize {
+            bail!("Returned byte count {ret_byte_count} > requested {byte_count}");
+        }
+
+        // Read data loop
+        let mut result: Vec<u8> = Vec::with_capacity(ret_byte_count);
+        while result.len() < ret_byte_count {
+            let mut data = self.read_data_packet()?;
+
+            // "The sending side may abort the data phase early by sending
+            // a zero-length data packet."
+            if data.is_empty() {
+                log::warn!("Data phase aborted by sender");
+                break;
+            }
+
+            result.append(&mut data);
+        }
+
+        // Read final generic response
+        self.read_generic_response(COMMAND)
+            .context("Reading final response")?;
+
+        Ok(result)
+    }
 
     pub fn execute(&mut self, address: u32, argument: u32, stack_ptr: u32) -> Result<()> {
         // TODO: check initialized
@@ -557,7 +615,11 @@ impl Device {
         self.read_ack()
     }
 
-    // TODO: read_data_packet
+    /// Reads a data packet and sends an ACK.
+    fn read_data_packet(&mut self) -> Result<Vec<u8>> {
+        self.read_framing_packet(FramingPacketType::Data)
+            .context("Reading data packet")
+    }
 }
 
 struct SyncPacket {
@@ -1019,6 +1081,28 @@ mod tests {
     }
 
     #[test]
+    fn read_data_packet_works() -> Result<()> {
+        init_logger();
+
+        // RT500RM Figure 63. Command sequence for ReadMemory
+        const TEST_READ_DATA_PACKET: [u8; 22] = [
+            0x5a, 0xa5, 0x10, 0x00, 0x99, 0x5b, 0xd1, 0x00, 0x20, 0x40, 0x11, 0x2e, 0x01, 0x20,
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        ];
+
+        let mut device = Device::new_test();
+
+        device
+            .test_transport()
+            .push_for_read(&TEST_READ_DATA_PACKET);
+
+        let result = device.read_data_packet()?;
+        assert_eq!(result, TEST_READ_DATA_PACKET[6..]);
+
+        Ok(())
+    }
+
+    #[test]
     fn get_property_works() -> Result<()> {
         init_logger();
 
@@ -1114,6 +1198,50 @@ mod tests {
         device.test_transport().assert_written(&TEST_DATA);
         device.test_transport().assert_ack_written(); // Ack the final generic response
 
+        Ok(())
+    }
+
+    #[test]
+    fn read_memory_works() -> Result<()> {
+        init_logger();
+
+        // RT500RM Figure 63. Command sequence for ReadMemory
+        const EXPECTED_READ_MEM_COMMAND: [u8; 22] = [
+            0x5a, 0xa4, 0x10, 0x00, 0x95, 0xa4, 0x03, 0x00, 0x00, 0x03, 0x00, 0x04, 0x00, 0x20,
+            0x10, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        ];
+        const READ_MEM_RESPONSE: [u8; 18] = [
+            0x5a, 0xa4, 0x0c, 0x00, 0xa3, 0x7e, 0xa3, 0x01, 0x00, 0x02, 0x00, 0x00, 0x00, 0x00,
+            0x10, 0x00, 0x00, 0x00,
+        ];
+        const DATA_PACKET: [u8; 22] = [
+            0x5a, 0xa5, 0x10, 0x00, 0x99, 0x5b, 0xd1, 0x00, 0x20, 0x40, 0x11, 0x2e, 0x01, 0x20,
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        ];
+        const FINAL_GENERIC_RESPONSE: [u8; 18] = [
+            0x5a, 0xa4, 0x0c, 0x00, 0x0e, 0x23, 0xa0, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00, 0x00,
+            0x03, 0x00, 0x00, 0x00,
+        ];
+
+        let mut device = Device::new_test();
+
+        device.test_transport().push_ack(); // Ack the ReadMemory command
+        device.test_transport().push_for_read(&READ_MEM_RESPONSE);
+        device.test_transport().push_for_read(&DATA_PACKET);
+        device
+            .test_transport()
+            .push_for_read(&FINAL_GENERIC_RESPONSE);
+
+        let result = device.read_memory(0x20000400, 0x10, Some(0))?;
+
+        device
+            .test_transport()
+            .assert_written(&EXPECTED_READ_MEM_COMMAND);
+        device.test_transport().assert_ack_written(); // Ack the read memory response
+        device.test_transport().assert_ack_written(); // Ack the data packet
+        device.test_transport().assert_ack_written(); // Ack the final generic response
+
+        assert_eq!(result, DATA_PACKET[6..]);
         Ok(())
     }
 
