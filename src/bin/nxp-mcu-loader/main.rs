@@ -1,3 +1,5 @@
+mod util;
+
 use anyhow::{anyhow, bail, Context as _, Result};
 use clap::{CommandFactory, Parser, Subcommand, ValueEnum};
 use nxp_mcu_loader::device::{Device, PropertyTag, Transport};
