@@ -1,11 +1,13 @@
 mod util;
 
+use crate::util::parse_int;
 use anyhow::{anyhow, bail, Context as _, Result};
 use clap::{CommandFactory, Parser, Subcommand, ValueEnum};
 use nxp_mcu_loader::device::{Device, PropertyTag, Transport};
 use nxp_mcu_loader::plain_image::PlainImage;
 use nxp_mcu_loader::spi::SpiTransport;
 use nxp_mcu_loader::uart::UartTransport;
+use std::io::{self, Write};
 use std::process::ExitCode;
 use std::time::Instant;
 
@@ -62,6 +64,25 @@ enum Commands {
         /// The property to get
         #[arg(value_parser = clap_enum_variants!(PropertyTag))]
         prop: PropertyTag,
+    },
+
+    /// Reads memory to a file or stdout.
+    ReadMemory {
+        /// The address from which to read.
+        #[arg(short, long, value_parser = parse_int::<u32>)]
+        address: u32,
+
+        /// The number of bytes to read.
+        #[arg(short, long, value_parser = parse_int::<u32>)]
+        count: u32,
+
+        /// Memory ID. Defaults to internal memory.
+        #[arg(short, long)]
+        memory_id: Option<u32>,
+
+        /// Output file to which data is written. Use '-' for stdout.
+        #[arg(short('o'), long("output"), value_name = "PATH")]
+        path: String,
     },
 
     /// Loads and executes a plain binary firmware image
@@ -150,6 +171,33 @@ fn run() -> Result<()> {
             for val in result {
                 println!("{val:#x}");
             }
+        }
+        Commands::ReadMemory {
+            address,
+            count,
+            memory_id,
+            path,
+        } => {
+            let mut output_file: Box<dyn Write> = match path.as_str() {
+                "-" => Box::new(io::stdout()),
+                path => Box::new(
+                    std::fs::File::create(path)
+                        .with_context(|| format!("Failed to open output file: {path}"))?,
+                ),
+            };
+
+            log::info!("Reading memory: {count} bytes @ 0x{address:08X} (ID: {memory_id:?})...");
+            let start_time = Instant::now();
+            let result = device.read_memory(address, count, memory_id)?;
+            let duration = start_time.elapsed();
+            log::info!(
+                "Read memory: {} bytes in {:?} ({} B/s)",
+                count,
+                duration,
+                (count as f32) / duration.as_secs_f32(),
+            );
+
+            output_file.write_all(&result)?;
         }
         Commands::LoadPlain { fwimg, extra_data } => {
             log::info!("Opening firmware image: {}", fwimg.display());
