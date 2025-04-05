@@ -691,6 +691,12 @@ mod tests {
         }
     }
 
+    impl Drop for TestTransport {
+        fn drop(&mut self) {
+            assert!(self.read_q.is_empty());
+        }
+    }
+
     impl Transport for TestTransport {
         fn read(&mut self, buf: &mut [u8]) -> io::Result<()> {
             assert_ne!(buf.len(), 0);
