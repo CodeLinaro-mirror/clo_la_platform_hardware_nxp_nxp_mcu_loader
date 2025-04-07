@@ -117,6 +117,17 @@ enum Commands {
         #[arg(short, long, value_parser = clap::value_parser!(ExtraData), verbatim_doc_comment)]
         extra_data: Vec<ExtraData>,
     },
+
+    /// Configures a memory device using a preprogrammed configuration block.
+    ConfigureMemory {
+        /// Memory ID to configure
+        #[arg(short, long, value_parser = parse_int::<u32>)]
+        memory_id: u32,
+
+        /// Configuration block (FCB) address
+        #[arg(short, long, value_parser = parse_int::<u32>)]
+        config_address: u32,
+    },
 }
 
 fn main() -> ExitCode {
@@ -287,6 +298,12 @@ fn run() -> Result<()> {
             );
             device.execute(exec_addr, exec_arg, stack_ptr)?;
             log::info!("Executed image!");
+        }
+        Commands::ConfigureMemory {
+            memory_id,
+            config_address,
+        } => {
+            device.configure_memory(memory_id, config_address)?;
         }
     }
 
