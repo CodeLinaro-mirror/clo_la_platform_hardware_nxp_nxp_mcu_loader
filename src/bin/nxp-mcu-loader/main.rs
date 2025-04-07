@@ -7,7 +7,7 @@ use nxp_mcu_loader::device::{Device, PropertyTag, Transport};
 use nxp_mcu_loader::plain_image::PlainImage;
 use nxp_mcu_loader::spi::SpiTransport;
 use nxp_mcu_loader::uart::UartTransport;
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::process::ExitCode;
 use std::time::Instant;
 
@@ -82,6 +82,21 @@ enum Commands {
 
         /// Output file to which data is written. Use '-' for stdout.
         #[arg(short('o'), long("output"), value_name = "PATH")]
+        path: String,
+    },
+
+    /// Writes memory from a file or stdin.
+    WriteMemory {
+        /// The address at which to write.
+        #[arg(short, long, value_parser = parse_int::<u32>)]
+        address: u32,
+
+        /// Memory ID. Defaults to internal memory.
+        #[arg(short, long)]
+        memory_id: Option<u32>,
+
+        /// Input file from which data is read. Use '-' for stdin.
+        #[arg(short('i'), long("input"), value_name = "PATH")]
         path: String,
     },
 
@@ -198,6 +213,35 @@ fn run() -> Result<()> {
             );
 
             output_file.write_all(&result)?;
+        }
+        Commands::WriteMemory {
+            address,
+            memory_id,
+            path,
+        } => {
+            // Read the input file
+            let mut input_file: Box<dyn Read> = match path.as_str() {
+                "-" => Box::new(io::stdin()),
+                path => Box::new(
+                    std::fs::File::open(path)
+                        .with_context(|| format!("Failed to open input file: {path}"))?,
+                ),
+            };
+            let mut data: Vec<u8> = vec![];
+            input_file.read_to_end(&mut data)?;
+            let count = data.len();
+
+            // Write the data
+            log::info!("Writing memory: {count} bytes @ 0x{address:08X} (ID: {memory_id:?})...");
+            let start_time = Instant::now();
+            device.write_memory(&data, address, memory_id)?;
+            let duration = start_time.elapsed();
+            log::info!(
+                "Wrote memory: {} bytes in {:?} ({} B/s)",
+                count,
+                duration,
+                (count as f32) / duration.as_secs_f32(),
+            );
         }
         Commands::LoadPlain { fwimg, extra_data } => {
             log::info!("Opening firmware image: {}", fwimg.display());
