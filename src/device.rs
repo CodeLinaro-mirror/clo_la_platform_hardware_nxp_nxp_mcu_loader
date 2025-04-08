@@ -229,6 +229,27 @@ impl Device {
         Ok(())
     }
 
+    pub fn flash_erase_region(
+        &mut self,
+        address: u32,
+        byte_count: u32,
+        memory_id: Option<u32>,
+    ) -> Result<()> {
+        // TODO: check initialized
+        const COMMAND: CommandTag = CommandTag::FlashEraseRegion;
+
+        // Send FlashEraseRegion Command
+        // RT500RM 18.7.2.7.5 FlashEraseRegion command
+        let mut args: Vec<u32> = vec![address, byte_count];
+        if let Some(memory_id) = memory_id {
+            args.push(memory_id)
+        }
+        self.send_command(COMMAND, &args)?;
+
+        self.read_generic_response(COMMAND)?;
+        Ok(())
+    }
+
     /// Enables the IRQ notify function on the given port/pin tuple
     pub fn set_irqn_pin(&mut self, port: u8, pin: u8) -> Result<()> {
         // RT500RM 18.7.2.9 SPI In-System Programming
@@ -1312,6 +1333,37 @@ mod tests {
         device
             .test_transport()
             .assert_written(&EXPECTED_EXECUTE_CMD);
+        device.test_transport().assert_ack_written(); // Ack the generic response
+
+        Ok(())
+    }
+
+    #[test]
+    fn flash_erase_region_works() -> Result<()> {
+        init_logger();
+
+        // RT500RM Figure 62. Protocol Sequence for FlashEraseRegion Command
+        const ADDRESS: u32 = 0x0;
+        const BYTE_COUNT: u32 = 0x1000;
+        const MEMORY_ID: u32 = 0;
+
+        const EXPECTED_CMD: [u8; 22] = [
+            0x5a, 0xa4, 0x10, 0x00, 0xc5, 0xf0, 0x02, 0x00, 0x00, 0x03, 0x00, 0x00, 0x00, 0x00,
+            0x00, /* corrected: */ 0x10, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        ];
+        const GENERIC_RESPONSE: [u8; 18] = [
+            0x5a, 0xa4, 0x0c, 0x00, 0xba, 0x55, 0xa0, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00, 0x00,
+            0x02, 0x00, 0x00, 0x00,
+        ];
+
+        let mut device = Device::new_test();
+
+        device.test_transport().push_ack(); // Ack the FlashEraseRegion command
+        device.test_transport().push_for_read(&GENERIC_RESPONSE);
+
+        device.flash_erase_region(ADDRESS, BYTE_COUNT, Some(MEMORY_ID))?;
+
+        device.test_transport().assert_written(&EXPECTED_CMD);
         device.test_transport().assert_ack_written(); // Ack the generic response
 
         Ok(())

@@ -128,6 +128,21 @@ enum Commands {
         #[arg(short, long, value_parser = parse_int::<u32>)]
         config_address: u32,
     },
+
+    /// Erases a region of flash memory.
+    FlashEraseRegion {
+        /// Starting address of region to erase.
+        #[arg(short, long, value_parser = parse_int::<u32>)]
+        address: u32,
+
+        /// The number of bytes to erase.
+        #[arg(short, long, value_parser = parse_int::<u32>)]
+        count: u32,
+
+        /// Memory ID. Not required for memory-mapped regions.
+        #[arg(short, long)]
+        memory_id: Option<u32>,
+    },
 }
 
 fn main() -> ExitCode {
@@ -304,6 +319,13 @@ fn run() -> Result<()> {
             config_address,
         } => {
             device.configure_memory(memory_id, config_address)?;
+        }
+        Commands::FlashEraseRegion {
+            address,
+            count,
+            memory_id,
+        } => {
+            device.flash_erase_region(address, count, memory_id)?;
         }
     }
 
