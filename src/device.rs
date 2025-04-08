@@ -7,7 +7,7 @@ pub use crate::transport::Transport;
 use anyhow::{anyhow, bail, Context as _, Result};
 use std::fmt;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 // TODO(jrreinhart): Replace anyhow errors with custom error types using thiserror.
 
@@ -291,7 +291,7 @@ impl Device {
 
 // Internal functions
 impl Device {
-    const READ_START_ATTEMPTS: usize = 10;
+    const DEFAULT_TIMEOUT: Duration = Duration::from_secs(1);
 
     /// Reads a packet which starts with a sync byte and a packet type.
     ///
@@ -325,26 +325,28 @@ impl Device {
 
         // First read the start byte.
         let start_buf = buf.get_mut(0..1).unwrap(); // length checked on entry
-        'read_start: {
-            for _attempt in 0..Self::READ_START_ATTEMPTS {
-                if self.transport.is_polling() {
-                    // Delay 100us before polling start byte (1.)
-                    thread::sleep(Duration::from_micros(100));
-                }
+        let deadline = Instant::now() + Self::DEFAULT_TIMEOUT;
+        loop {
+            if Instant::now() > deadline {
+                bail!("Timed out waiting for start byte");
+            };
 
-                self.transport
-                    .read(start_buf)
-                    .context("Reading start byte")?;
+            if self.transport.is_polling() {
+                // Delay 100us before polling start byte (1.)
+                thread::sleep(Duration::from_micros(100));
+            }
 
-                match start_buf[0] {
-                    START_BYTE => break 'read_start,
-                    0 => (),
-                    _ => {
-                        log::warn!("Unexpected start byte: 0x{:02X}", start_buf[0]);
-                    }
+            self.transport
+                .read(start_buf)
+                .context("Reading start byte")?;
+
+            match start_buf[0] {
+                START_BYTE => break,
+                0 => (),
+                val => {
+                    log::warn!("Unexpected start byte: 0x{:02X}", val);
                 }
             }
-            bail!("Failed to read start byte");
         }
 
         // Read the packet type byte
