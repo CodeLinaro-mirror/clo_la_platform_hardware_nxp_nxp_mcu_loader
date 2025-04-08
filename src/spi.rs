@@ -1,8 +1,10 @@
+use crate::protocol::START_BYTE;
 use crate::transport::Transport;
 use spidev::{SpiModeFlags, Spidev, SpidevOptions};
 use std::io;
 use std::io::{Read, Write};
 use std::path::Path;
+use std::thread;
 use std::time::{Duration, Instant};
 
 const GPIO_CONSUMER_LABEL: &str = "nxp_mcu_loader";
@@ -26,9 +28,11 @@ pub struct SpiTransport {
 }
 
 impl Transport for SpiTransport {
-    fn read(&mut self, buf: &mut [u8]) -> io::Result<()> {
-        self.wait_for_read()?;
+    fn read(&mut self, buf: &mut [u8], deadline: Instant) -> io::Result<()> {
+        self.wait_for_read(deadline)?;
 
+        // NOTE: Given that self.spi is a SPI initiator, it doesn't really make sense to consider
+        // deadline here, since we will perform the transfer immediately.
         let n = self.spi.read(buf)?;
         if n != buf.len() {
             // This should never happen.
@@ -41,9 +45,69 @@ impl Transport for SpiTransport {
         Ok(())
     }
 
-    fn write(&mut self, buf: &[u8]) -> io::Result<()> {
-        self.wait_for_write()?;
+    fn read_start(&mut self, buf: &mut [u8], deadline: Instant) -> io::Result<()> {
+        assert_eq!(buf.len(), 2);
 
+        // From 18.7.2.6.8 Host read ACK(5a,a1) packet timing restriction:
+        // """
+        // If not use the IRQ pin for the In-System Programming protocol, the host
+        // needs to follow the below data fetching timing for ACK from the device.
+        //
+        // 1. After sending out the command, the host needs to wait for at least 100us
+        //    before polling the start byte 0x5A of the ACK packet sent out by the
+        //    device; If fetching data is not 0x5A, delay 100us, and do polling to
+        //    reread 0x5A.
+        // 2. For the ACK packet 0x5A, 0xA1, after the host receives the 0x5A, a 50us
+        //    delay must add before fetching the 0xA1 from the device.
+        // """
+        //
+        // The guidance above applies to ReadAck(), but we choose to apply it here to
+        // any packet which starts with a sync byte.
+
+        // First read the start byte.
+        let start_buf = buf.get_mut(0..1).unwrap(); // length checked on entry
+        loop {
+            if Instant::now() > deadline {
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "Timed out waiting for start byte",
+                ));
+            };
+
+            if self.is_polling() {
+                // Delay 100us before polling start byte (1.)
+                thread::sleep(Duration::from_micros(100));
+            }
+
+            self.read(start_buf, deadline)?;
+
+            match start_buf[0] {
+                START_BYTE => break,
+                0 => (),
+                0xFF => (),
+                val => {
+                    log::warn!("Unexpected start byte: 0x{:02X}", val);
+                }
+            }
+        }
+
+        // Read the packet type byte
+        if self.is_polling() {
+            // Delay 50us before reading packet type byte (2.)
+            thread::sleep(Duration::from_micros(50));
+        }
+
+        let packet_type_buf = buf.get_mut(1..2).unwrap(); // length checked on entry
+        self.read(packet_type_buf, deadline)?;
+
+        Ok(())
+    }
+
+    fn write(&mut self, buf: &[u8], deadline: Instant) -> io::Result<()> {
+        self.wait_for_write(deadline)?;
+
+        // NOTE: Given that self.spi is a SPI initiator, it doesn't really make sense to consider
+        // deadline here, since we will perform the transfer immediately.
         let n = self.spi.write(buf)?;
         if n != buf.len() {
             // This should never happen.
@@ -54,11 +118,6 @@ impl Transport for SpiTransport {
             )));
         }
         Ok(())
-    }
-
-    fn is_polling(&self) -> bool {
-        // If we are not using the IRQn feature, then we are using polling mode.
-        self.irq_line.is_none()
     }
 
     fn set_irq_line(&mut self, line: &gpio_cdev::Line) -> io::Result<()> {
@@ -99,39 +158,39 @@ impl SpiTransport {
         })
     }
 
-    fn wait_for_read(&mut self) -> io::Result<()> {
+    fn is_polling(&self) -> bool {
+        // If we are not using the IRQn feature, then we are using polling mode.
+        self.irq_line.is_none()
+    }
+
+    fn wait_for_read(&mut self, deadline: Instant) -> io::Result<()> {
         // "the host waits until it catches a negative edge on the nIRQ pin before reading any data
         // from the boot ROM,"
-        self.wait_for_irq_line(false)
+        // TODO(b/409399041): Polling the value is not safe for read: we _must_ look for a falling
+        // edge.
+        self.wait_for_irq_line(false, deadline)
     }
 
-    fn wait_for_write(&mut self) -> io::Result<()> {
+    fn wait_for_write(&mut self, deadline: Instant) -> io::Result<()> {
         // "...and it also needs to suspend until the nIRQ pin is HIGH before sending any
         // commands/data to the boot ROM."
-        self.wait_for_irq_line(true)
+        self.wait_for_irq_line(true, deadline)
     }
-
-    // Default time to wait for IRQ line to indicate readiness to read/write.
-    //
-    // TODO(jrreinhart): This actually depends on the last issued command, so it should be plumbed
-    // all the way up to the Device::send_command. This is also related to READ_START_ATTEMPTS,
-    // which should probably be expressed as a Duration instead, and come from the same parameter.
-    // For now, we just hard-code this to one second to avoid a total lock-up.
-    const IRQ_WAIT_TIMEOUT: Duration = Duration::from_secs(1);
 
     /// Waits for the irq_line to transition to the given level (false=low; true=high).
     ///
     /// Does nothing and returns immediately if the irq line is not configured (polling mode).
-    fn wait_for_irq_line(&mut self, desired_level: bool) -> io::Result<()> {
+    fn wait_for_irq_line(&mut self, desired_level: bool, deadline: Instant) -> io::Result<()> {
         if let Some(irq_line) = &self.irq_line {
-            let start_time = Instant::now();
             loop {
-                if start_time.elapsed() >= Self::IRQ_WAIT_TIMEOUT {
+                if Instant::now() > deadline {
                     return Err(io::Error::new(
                         io::ErrorKind::TimedOut,
                         "Timed out waiting for IRQ line",
                     ));
                 }
+                // TODO(b/409399041): Polling the value is not safe for read: we _must_ look for a
+                // falling edge.
                 let current_level: bool = irq_line
                     .get_value()
                     .map_err(|_| io::Error::other("Failed to get irq line state"))?
