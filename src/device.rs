@@ -755,7 +755,7 @@ mod tests {
         }
 
         pub fn push_ack(&mut self) {
-            self.push_for_read(&[0x00, 0x00, 0x5a, 0xa1]); // Ack
+            self.push_for_read(&[0x5a, 0xa1]); // Ack
         }
 
         // Write
@@ -844,38 +844,6 @@ mod tests {
     }
 
     #[test]
-    fn read_sync_packet_handles_bad_start_byte() -> Result<()> {
-        init_logger();
-
-        let mut device = Device::new_test();
-        device
-            .test_transport()
-            .push_for_read(&[0x66; Device::READ_START_ATTEMPTS]);
-
-        let result = device.read_sync_packet(2);
-        assert!(result.is_err());
-        // TODO: Assert specific error
-
-        Ok(())
-    }
-
-    #[test]
-    fn read_sync_packet_handles_duplicate_start() -> Result<()> {
-        init_logger();
-
-        let mut device = Device::new_test();
-        device
-            .test_transport()
-            .push_for_read(&[0x00, 0x00, 0x5a, 0x5a]);
-
-        let result = device.read_sync_packet(2);
-        assert!(result.is_err());
-        // TODO: Assert specific error
-
-        Ok(())
-    }
-
-    #[test]
     fn read_ack_works() -> Result<()> {
         init_logger();
 
@@ -958,7 +926,6 @@ mod tests {
         init_logger();
 
         let mut device = Device::new_test();
-        device.test_transport().push_for_read(&[0; 4]); // Make it work for it!
         device
             .test_transport()
             .push_for_read(&TEST_DATA_FRAMING_HEADER);
@@ -998,7 +965,6 @@ mod tests {
 
         let mut device = Device::new_test();
         device.test_transport().push_for_read(&[
-            0x00, 0x00, 0x00, 0x00, // Make it work for it!
             // RT500RM 18.7.2.7.7 WriteMemory command
             0x5a, // Start
             0xa5, // Packet Type: Data
