@@ -361,8 +361,7 @@ impl Device {
             .context("Reading packet type")?;
 
         if packet_type_buf[0] == START_BYTE {
-            log::warn!("Duplicate start byte!");
-            bail!("Uh oh, duplicate sync byte!");
+            bail!("Duplicate start byte");
         }
 
         // Read the remainder of the requested packet
@@ -562,7 +561,7 @@ impl Device {
         let param_count = response[3] as usize;
 
         if resp_tag != expected_tag {
-            bail!("Unexpected response tag 0x{resp_tag:?}, expected 0x{expected_tag:?}");
+            bail!("Unexpected response tag {resp_tag:?}, expected {expected_tag:?}");
         }
         if has_data != expect_data {
             bail!(
@@ -597,6 +596,8 @@ impl Device {
         let response = self
             .read_response(ResponseTag::GenericResponse)
             .context("Reading generic response")?;
+
+        log::debug!("Read generic response: {response:?}");
 
         // Table 106. GenericResponse Parameters
         // "The parameter count field in the header is always set to 2, for status
