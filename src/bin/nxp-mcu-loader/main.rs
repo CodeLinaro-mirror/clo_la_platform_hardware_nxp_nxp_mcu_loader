@@ -1,9 +1,13 @@
+mod util;
+
+use crate::util::parse_int;
 use anyhow::{anyhow, bail, Context as _, Result};
 use clap::{CommandFactory, Parser, Subcommand, ValueEnum};
 use nxp_mcu_loader::device::{Device, PropertyTag, Transport};
 use nxp_mcu_loader::plain_image::PlainImage;
 use nxp_mcu_loader::spi::SpiTransport;
 use nxp_mcu_loader::uart::UartTransport;
+use std::io::{self, Read, Write};
 use std::process::ExitCode;
 use std::time::Instant;
 
@@ -62,6 +66,40 @@ enum Commands {
         prop: PropertyTag,
     },
 
+    /// Reads memory to a file or stdout.
+    ReadMemory {
+        /// The address from which to read.
+        #[arg(short, long, value_parser = parse_int::<u32>)]
+        address: u32,
+
+        /// The number of bytes to read.
+        #[arg(short, long, value_parser = parse_int::<u32>)]
+        count: u32,
+
+        /// Memory ID. Defaults to internal memory.
+        #[arg(short, long)]
+        memory_id: Option<u32>,
+
+        /// Output file to which data is written. Use '-' for stdout.
+        #[arg(short('o'), long("output"), value_name = "PATH")]
+        path: String,
+    },
+
+    /// Writes memory from a file or stdin.
+    WriteMemory {
+        /// The address at which to write.
+        #[arg(short, long, value_parser = parse_int::<u32>)]
+        address: u32,
+
+        /// Memory ID. Defaults to internal memory.
+        #[arg(short, long)]
+        memory_id: Option<u32>,
+
+        /// Input file from which data is read. Use '-' for stdin.
+        #[arg(short('i'), long("input"), value_name = "PATH")]
+        path: String,
+    },
+
     /// Loads and executes a plain binary firmware image
     LoadPlain {
         /// The (plain) firmware image to load and execute.
@@ -78,6 +116,32 @@ enum Commands {
         ///   That will write 8 bytes (0x00, 0x11, ...) starting at address load_addr+0x1234.
         #[arg(short, long, value_parser = clap::value_parser!(ExtraData), verbatim_doc_comment)]
         extra_data: Vec<ExtraData>,
+    },
+
+    /// Configures a memory device using a preprogrammed configuration block.
+    ConfigureMemory {
+        /// Memory ID to configure
+        #[arg(short, long, value_parser = parse_int::<u32>)]
+        memory_id: u32,
+
+        /// Configuration block (FCB) address
+        #[arg(short, long, value_parser = parse_int::<u32>)]
+        config_address: u32,
+    },
+
+    /// Erases a region of flash memory.
+    FlashEraseRegion {
+        /// Starting address of region to erase.
+        #[arg(short, long, value_parser = parse_int::<u32>)]
+        address: u32,
+
+        /// The number of bytes to erase.
+        #[arg(short, long, value_parser = parse_int::<u32>)]
+        count: u32,
+
+        /// Memory ID. Not required for memory-mapped regions.
+        #[arg(short, long)]
+        memory_id: Option<u32>,
     },
 }
 
@@ -149,6 +213,62 @@ fn run() -> Result<()> {
                 println!("{val:#x}");
             }
         }
+        Commands::ReadMemory {
+            address,
+            count,
+            memory_id,
+            path,
+        } => {
+            let mut output_file: Box<dyn Write> = match path.as_str() {
+                "-" => Box::new(io::stdout()),
+                path => Box::new(
+                    std::fs::File::create(path)
+                        .with_context(|| format!("Failed to open output file: {path}"))?,
+                ),
+            };
+
+            log::info!("Reading memory: {count} bytes @ 0x{address:08X} (ID: {memory_id:?})...");
+            let start_time = Instant::now();
+            let result = device.read_memory(address, count, memory_id)?;
+            let duration = start_time.elapsed();
+            log::info!(
+                "Read memory: {} bytes in {:?} ({} B/s)",
+                count,
+                duration,
+                (count as f32) / duration.as_secs_f32(),
+            );
+
+            output_file.write_all(&result)?;
+        }
+        Commands::WriteMemory {
+            address,
+            memory_id,
+            path,
+        } => {
+            // Read the input file
+            let mut input_file: Box<dyn Read> = match path.as_str() {
+                "-" => Box::new(io::stdin()),
+                path => Box::new(
+                    std::fs::File::open(path)
+                        .with_context(|| format!("Failed to open input file: {path}"))?,
+                ),
+            };
+            let mut data: Vec<u8> = vec![];
+            input_file.read_to_end(&mut data)?;
+            let count = data.len();
+
+            // Write the data
+            log::info!("Writing memory: {count} bytes @ 0x{address:08X} (ID: {memory_id:?})...");
+            let start_time = Instant::now();
+            device.write_memory(&data, address, memory_id)?;
+            let duration = start_time.elapsed();
+            log::info!(
+                "Wrote memory: {} bytes in {:?} ({} B/s)",
+                count,
+                duration,
+                (count as f32) / duration.as_secs_f32(),
+            );
+        }
         Commands::LoadPlain { fwimg, extra_data } => {
             log::info!("Opening firmware image: {}", fwimg.display());
             let img = PlainImage::read(fwimg)?;
@@ -193,6 +313,19 @@ fn run() -> Result<()> {
             );
             device.execute(exec_addr, exec_arg, stack_ptr)?;
             log::info!("Executed image!");
+        }
+        Commands::ConfigureMemory {
+            memory_id,
+            config_address,
+        } => {
+            device.configure_memory(memory_id, config_address)?;
+        }
+        Commands::FlashEraseRegion {
+            address,
+            count,
+            memory_id,
+        } => {
+            device.flash_erase_region(address, count, memory_id)?;
         }
     }
 
