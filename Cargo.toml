@@ -13,6 +13,7 @@ downcast-rs = "2.0"
 env_logger = "0.11"
 gpio-cdev = "0.6"
 log = "0.4"
+nix = { version = "0.29", features = ["fs"] }
 num_enum = "0.7"
 serialport = { version = "4.7", default-features = false }
 spidev = "0.6"
