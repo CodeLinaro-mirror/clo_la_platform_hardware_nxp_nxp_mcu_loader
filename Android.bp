@@ -59,7 +59,7 @@ rust_test_host {
 
 rust_defaults {
     name: "nxp_mcu_loader_defaults",
-    srcs: ["src/bin/nxp-mcu-loader.rs"],
+    srcs: ["src/bin/nxp-mcu-loader/main.rs"],
     host_supported: true,
     rustlibs: [
         "libanyhow",
