@@ -42,7 +42,8 @@ impl PlainImage {
         &self.data
     }
 
-    fn get_vector(&self, n: usize) -> Result<u32> {
+    /// Get the value of a vector from the vector table.
+    pub fn get_vector(&self, n: usize) -> Result<u32> {
         let offset: usize = n * size_of::<u32>();
         let bytes = self
             .data
