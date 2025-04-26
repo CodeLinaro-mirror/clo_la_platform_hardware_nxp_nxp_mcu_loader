@@ -27,6 +27,7 @@ rust_defaults {
         "libdowncast_rs",
         "libgpio_cdev",
         "liblog_rust",
+        "libnix",
         "libnum_enum",
         "libserialport",
         "libspidev",
