@@ -1,28 +1,21 @@
-use crate::transport::Transport;
+use crate::transport::{to_timeout, Transport};
 use std::io;
 use std::path::Path;
-use std::time::Duration;
+use std::time::Instant;
 
 pub const DEFAULT_BAUD_RATE: u32 = 57600;
-
-// See comment on spi::IRQ_WAIT_TIMEOUT
-const TIMEOUT: Duration = Duration::from_secs(1);
 
 pub struct UartTransport {
     port: Box<dyn serialport::SerialPort>,
 }
 
 impl Transport for UartTransport {
-    fn read(&mut self, buf: &mut [u8]) -> io::Result<()> {
-        self.port.read_exact(buf)
+    fn read(&mut self, buf: &mut [u8], deadline: Instant) -> io::Result<()> {
+        self.read_until(buf, deadline)
     }
 
-    fn write(&mut self, buf: &[u8]) -> io::Result<()> {
-        self.port.write_all(buf)
-    }
-
-    fn is_polling(&self) -> bool {
-        true
+    fn write(&mut self, buf: &[u8], deadline: Instant) -> io::Result<()> {
+        self.write_until(buf, deadline)
     }
 }
 
@@ -34,10 +27,41 @@ impl UartTransport {
         let baud_rate = baud_rate.unwrap_or(DEFAULT_BAUD_RATE);
 
         let port = serialport::new(path, baud_rate)
-            .timeout(TIMEOUT)
             .preserve_dtr_on_open() // TIOCMBIS -> ENOTTY on pts
             .open()?;
 
         Ok(Self { port })
+    }
+
+    fn read_until(&mut self, buf: &mut [u8], deadline: Instant) -> io::Result<()> {
+        let mut cursor = buf;
+        while !cursor.is_empty() {
+            self.set_deadline(deadline)?;
+            let n = self.port.read(cursor)?;
+            if n == 0 {
+                return Err(io::Error::from(io::ErrorKind::UnexpectedEof));
+            }
+            assert!(n <= cursor.len());
+            cursor = &mut cursor[n..];
+        }
+        Ok(())
+    }
+
+    fn write_until(&mut self, buf: &[u8], deadline: Instant) -> io::Result<()> {
+        let mut cursor = buf;
+        while !cursor.is_empty() {
+            self.set_deadline(deadline)?;
+            let n = self.port.write(cursor)?;
+            if n == 0 {
+                return Err(io::Error::from(io::ErrorKind::UnexpectedEof));
+            }
+            assert!(n <= cursor.len());
+            cursor = &cursor[n..];
+        }
+        Ok(())
+    }
+
+    fn set_deadline(&mut self, deadline: Instant) -> io::Result<()> {
+        Ok(self.port.set_timeout(to_timeout(deadline)?)?)
     }
 }
