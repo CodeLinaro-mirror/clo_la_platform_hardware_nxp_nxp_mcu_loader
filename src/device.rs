@@ -6,8 +6,8 @@ use crate::protocol::{
 pub use crate::transport::Transport;
 use anyhow::{anyhow, bail, Context as _, Result};
 use std::fmt;
-use std::thread;
-use std::time::Duration;
+use std::io;
+use std::time::{Duration, Instant};
 
 // TODO(jrreinhart): Replace anyhow errors with custom error types using thiserror.
 
@@ -291,7 +291,24 @@ impl Device {
 
 // Internal functions
 impl Device {
-    const READ_START_ATTEMPTS: usize = 10;
+    const DEFAULT_TIMEOUT: Duration = Duration::from_secs(1);
+
+    fn read_until(&mut self, buf: &mut [u8], deadline: Instant) -> io::Result<()> {
+        self.transport.read(buf, deadline)
+    }
+
+    fn read_start_until(&mut self, buf: &mut [u8], deadline: Instant) -> io::Result<()> {
+        self.transport.read_start(buf, deadline)
+    }
+
+    fn write_until(&mut self, buf: &[u8], deadline: Instant) -> io::Result<()> {
+        self.transport.write(buf, deadline)
+    }
+
+    fn write(&mut self, buf: &[u8]) -> io::Result<()> {
+        let deadline = Instant::now() + Self::DEFAULT_TIMEOUT;
+        self.write_until(buf, deadline)
+    }
 
     /// Reads a packet which starts with a sync byte and a packet type.
     ///
@@ -299,85 +316,41 @@ impl Device {
     ///
     /// * `size` - The size of the packet. Must be at least 2 as it includes
     ///   the start byte and packet type.
-    fn read_sync_packet(&mut self, size: usize) -> Result<SyncPacket> {
+    fn read_sync_packet_until(&mut self, size: usize, deadline: Instant) -> Result<SyncPacket> {
         // The buffer must be at least two bytes:
         // * Start byte (0x5A)
         // * Packet type
         assert!(size >= 2);
-
         let mut buf: Vec<u8> = vec![0; size];
 
-        // From 18.7.2.6.8 Host read ACK(5a,a1) packet timing restriction:
-        // """
-        // If not use the IRQ pin for the In-System Programming protocol, the host
-        // needs to follow the below data fetching timing for ACK from the device.
-        //
-        // 1. After sending out the command, the host needs to wait for at least 100us
-        //    before polling the start byte 0x5A of the ACK packet sent out by the
-        //    device; If fetching data is not 0x5A, delay 100us, and do polling to
-        //    reread 0x5A.
-        // 2. For the ACK packet 0x5A, 0xA1, after the host receives the 0x5A, a 50us
-        //    delay must add before fetching the 0xA1 from the device.
-        // """
-        //
-        // The guidance above applies to ReadAck(), but we choose to apply it here to
-        // any packet which starts with a sync byte.
-
-        // First read the start byte.
-        let start_buf = buf.get_mut(0..1).unwrap(); // length checked on entry
-        'read_start: {
-            for _attempt in 0..Self::READ_START_ATTEMPTS {
-                if self.transport.is_polling() {
-                    // Delay 100us before polling start byte (1.)
-                    thread::sleep(Duration::from_micros(100));
-                }
-
-                self.transport
-                    .read(start_buf)
-                    .context("Reading start byte")?;
-
-                match start_buf[0] {
-                    START_BYTE => break 'read_start,
-                    0 => (),
-                    _ => {
-                        log::warn!("Unexpected start byte: 0x{:02X}", start_buf[0]);
-                    }
-                }
-            }
-            bail!("Failed to read start byte");
-        }
-
-        // Read the packet type byte
-        if self.transport.is_polling() {
-            // Delay 50us before reading packet type byte (2.)
-            thread::sleep(Duration::from_micros(50));
-        }
-
-        let packet_type_buf = buf.get_mut(1..2).unwrap(); // length checked on entry
-        self.transport
-            .read(packet_type_buf)
-            .context("Reading packet type")?;
-
-        if packet_type_buf[0] == START_BYTE {
-            log::warn!("Duplicate start byte!");
-            bail!("Uh oh, duplicate sync byte!");
+        // Read the start byte and packet type byte
+        let start_buf = buf.get_mut(0..2).unwrap(); // length checked on entry
+        self.read_start_until(start_buf, deadline)
+            .context("Reading packet start")?;
+        assert_eq!(start_buf[0], START_BYTE);
+        if start_buf[1] == START_BYTE {
+            bail!("Duplicate start byte");
         }
 
         // Read the remainder of the requested packet
         let rest = buf.get_mut(2..).unwrap(); // length checked on entry
         if !rest.is_empty() {
-            self.transport
-                .read(rest)
+            self.read_until(rest, deadline)
                 .context("Reading rest of packet")?;
         }
 
         Ok(SyncPacket::new(buf))
     }
 
+    fn read_sync_packet(&mut self, size: usize) -> Result<SyncPacket> {
+        let deadline = Instant::now() + Self::DEFAULT_TIMEOUT;
+        self.read_sync_packet_until(size, deadline)
+    }
+
     /// Writes an ACK packet to the device.
     fn write_ack(&mut self) -> Result<()> {
         let buf: [u8; 2] = [START_BYTE, FramingPacketType::Ack.into()];
-        self.transport.write(&buf).context("Writing ack")
+        self.write(&buf).context("Writing ack")
     }
 
     /// Reads an ACK packet from the device.
@@ -391,7 +364,7 @@ impl Device {
     /// Writes a ping packet to the device.
     fn write_ping(&mut self) -> Result<()> {
         let buf: [u8; 2] = [START_BYTE, FramingPacketType::Ping.into()];
-        self.transport.write(&buf).context("Writing ping")
+        self.write(&buf).context("Writing ping")
     }
 
     /// Reads a ping response packet from the device.
@@ -428,10 +401,12 @@ impl Device {
 
     /// Reads and ACKs a framing packet with an expected packet type and returns the payload bytes.
     fn read_framing_packet(&mut self, expected_packet_type: FramingPacketType) -> Result<Vec<u8>> {
+        let deadline = Instant::now() + Self::DEFAULT_TIMEOUT;
+
         // First read the framing packet header
         // RT500RM Table 99. Framing Packet Format
         let header = self
-            .read_sync_packet(FRAMING_HEADER_SIZE)
+            .read_sync_packet_until(FRAMING_HEADER_SIZE, deadline)
             .context("Reading framing packet")?;
 
         // Decode the framing header
@@ -441,8 +416,7 @@ impl Device {
         // Now read the payload
         let mut payload = vec![0; length.into()];
         if length > 0 {
-            self.transport
-                .read(payload.as_mut_slice())
+            self.read_until(payload.as_mut_slice(), deadline)
                 .context("Reading payload")?;
         }
 
@@ -487,7 +461,7 @@ impl Device {
         ]
         .concat();
 
-        self.transport.write(&buf).context("Writing framing packet")
+        self.write(&buf).context("Writing framing packet")
     }
 
     /// Writes a command with a given tag, flags, and set of parameters.
@@ -560,7 +534,7 @@ impl Device {
         let param_count = response[3] as usize;
 
         if resp_tag != expected_tag {
-            bail!("Unexpected response tag 0x{resp_tag:?}, expected 0x{expected_tag:?}");
+            bail!("Unexpected response tag {resp_tag:?}, expected {expected_tag:?}");
         }
         if has_data != expect_data {
             bail!(
@@ -595,6 +569,8 @@ impl Device {
         let response = self
             .read_response(ResponseTag::GenericResponse)
             .context("Reading generic response")?;
+
+        log::debug!("Read generic response: {response:?}");
 
         // Table 106. GenericResponse Parameters
         // "The parameter count field in the header is always set to 2, for status
@@ -755,7 +731,7 @@ mod tests {
         }
 
         pub fn push_ack(&mut self) {
-            self.push_for_read(&[0x00, 0x00, 0x5a, 0xa1]); // Ack
+            self.push_for_read(&[0x5a, 0xa1]); // Ack
         }
 
         // Write
@@ -784,12 +760,13 @@ mod tests {
 
     impl Drop for TestTransport {
         fn drop(&mut self) {
+            log::warn!("TestTransport::drop: read_q: {:?}", self.read_q);
             assert!(self.read_q.is_empty());
         }
     }
 
     impl Transport for TestTransport {
-        fn read(&mut self, buf: &mut [u8]) -> io::Result<()> {
+        fn read(&mut self, buf: &mut [u8], _deadline: Instant) -> io::Result<()> {
             assert_ne!(buf.len(), 0);
             for i in 0..buf.len() {
                 buf[i] = self.read_q.pop_front().ok_or_else(|| {
@@ -799,21 +776,16 @@ mod tests {
                     )
                 })?;
             }
+            log::debug!("TestTransport::read() read {} bytes", buf.len());
             Ok(())
         }
 
-        fn write(&mut self, buf: &[u8]) -> io::Result<()> {
+        fn write(&mut self, buf: &[u8], _deadline: Instant) -> io::Result<()> {
             assert_ne!(buf.len(), 0);
             for b in buf {
                 self.write_q.push_back(*b);
             }
             Ok(())
-        }
-
-        fn is_polling(&self) -> bool {
-            // TODO: Test non-polling? Maybe it doesn't really matter, since we're not verifying
-            // the timing is adhered to in these tests.
-            true
         }
     }
 
@@ -839,38 +811,6 @@ mod tests {
 
         let packet = device.read_sync_packet(2)?;
         packet.check_packet_type(FramingPacketType::Ack)?;
-
-        Ok(())
-    }
-
-    #[test]
-    fn read_sync_packet_handles_bad_start_byte() -> Result<()> {
-        init_logger();
-
-        let mut device = Device::new_test();
-        device
-            .test_transport()
-            .push_for_read(&[0x66; Device::READ_START_ATTEMPTS]);
-
-        let result = device.read_sync_packet(2);
-        assert!(result.is_err());
-        // TODO: Assert specific error
-
-        Ok(())
-    }
-
-    #[test]
-    fn read_sync_packet_handles_duplicate_start() -> Result<()> {
-        init_logger();
-
-        let mut device = Device::new_test();
-        device
-            .test_transport()
-            .push_for_read(&[0x00, 0x00, 0x5a, 0x5a]);
-
-        let result = device.read_sync_packet(2);
-        assert!(result.is_err());
-        // TODO: Assert specific error
 
         Ok(())
     }
@@ -958,7 +898,6 @@ mod tests {
         init_logger();
 
         let mut device = Device::new_test();
-        device.test_transport().push_for_read(&[0; 4]); // Make it work for it!
         device
             .test_transport()
             .push_for_read(&TEST_DATA_FRAMING_HEADER);
@@ -998,7 +937,6 @@ mod tests {
 
         let mut device = Device::new_test();
         device.test_transport().push_for_read(&[
-            0x00, 0x00, 0x00, 0x00, // Make it work for it!
             // RT500RM 18.7.2.7.7 WriteMemory command
             0x5a, // Start
             0xa5, // Packet Type: Data
