@@ -11,13 +11,13 @@ pub struct PlainImage {
 }
 
 impl PlainImage {
-    /// Read a plain image from a local file path.
-    pub fn read(path: impl AsRef<Path>) -> Result<Self> {
-        let data = std::fs::read(path)?;
+    /// Create a plain image from bytes.
+    pub fn new<T: Into<Box<[u8]>>>(data: T) -> Result<Self> {
+        let data: Box<[u8]> = data.into();
         if data.len() < MIN_IMAGE_SIZE {
             bail!(
                 "Invalid image: Only {} bytes; must be >= {} bytes",
-                data.len(),
+                data.as_ref().len(),
                 MIN_IMAGE_SIZE
             );
         }
@@ -27,6 +27,17 @@ impl PlainImage {
         if image.image_type() != 0 {
             bail!("Invalid image: image type ({}) != 0", image.image_type());
         }
+
+        Ok(image)
+    }
+
+    /// Read a plain image from a local file path.
+    pub fn read(path: impl AsRef<Path>) -> Result<Self> {
+        let data = std::fs::read(path)?;
+        let image = PlainImage::new(data)?;
+
+        // For now, only check this in read(), since new() might be used with partial images (just
+        // the header).
         if image.data().len() != image.image_length() {
             bail!(
                 "Invalid image: actual size ({}) doesn't match size in header ({})",
@@ -90,24 +101,28 @@ mod tests {
     use super::*;
     use std::io::Write;
 
-    fn fake_image(data: &[u8]) -> Result<tempfile::NamedTempFile> {
+    fn file_from_vector_table(vec_table: &[u32]) -> Result<tempfile::NamedTempFile> {
+        let data = vec_table
+            .iter()
+            .flat_map(|x| x.to_le_bytes())
+            .collect::<Vec<u8>>();
+
         let mut temp_file = tempfile::Builder::new()
             .prefix("plain_image")
             .suffix(".bin")
             .tempfile()?;
 
-        temp_file.write_all(data)?;
+        temp_file.write_all(&data)?;
         temp_file.flush()?;
 
         Ok(temp_file)
     }
 
-    fn fake_image_from_vector_table(vec_table: &[u32]) -> Result<tempfile::NamedTempFile> {
-        let data = vec_table
+    fn image_from_vector_table(vec_table: &[u32]) -> Vec<u8> {
+        vec_table
             .iter()
             .flat_map(|x| x.to_le_bytes())
-            .collect::<Vec<u8>>();
-        fake_image(&data)
+            .collect::<Vec<u8>>()
     }
 
     const INIT_STACK_PTR: u32 = 0x57ac7000;
@@ -116,8 +131,44 @@ mod tests {
 
     #[test]
     fn test_plain_image() -> Result<()> {
+        let data = image_from_vector_table(&[
+            INIT_STACK_PTR, // 0: Initial stack pointer
+            RESET_VECTOR,   // 1: Reset
+            0,              // 2
+            0,              // 3
+            0,              // 4
+            0,              // 5
+            0,              // 6
+            0,              // 7
+            20 * 4,         // 8: Image Length
+            0,              // 9: Image Type (0 = plain)
+            0,              // 10
+            0,              // 11
+            0,              // 12
+            LOAD_ADDRESS,   // 13: Load Address
+            0,              // 14
+            0,              // 15
+            0,              // 16
+            0,              // 17
+            0,              // 18
+            0,              // 19
+        ]);
+
+        let img = PlainImage::new(data)?;
+
+        assert_eq!(img.initial_stack_pointer(), INIT_STACK_PTR);
+        assert_eq!(img.reset_vector(), RESET_VECTOR);
+        assert_eq!(img.image_length(), 20 * 4);
+        assert_eq!(img.image_type(), 0);
+        assert_eq!(img.load_address(), LOAD_ADDRESS);
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_plain_image_read() -> Result<()> {
         // Generate a temporary "firmware image" file.
-        let temp_file = fake_image_from_vector_table(&[
+        let temp_file = file_from_vector_table(&[
             INIT_STACK_PTR, // 0: Initial stack pointer
             RESET_VECTOR,   // 1: Reset
             0,              // 2
@@ -155,7 +206,7 @@ mod tests {
     #[test]
     fn test_image_too_small() -> Result<()> {
         // Generate a temporary "firmware image" file.
-        let temp_file = fake_image_from_vector_table(&[
+        let temp_file = file_from_vector_table(&[
             INIT_STACK_PTR, // 0: Initial stack pointer
             RESET_VECTOR,   // 1: Reset
             0,              // 2
@@ -183,7 +234,7 @@ mod tests {
     #[test]
     fn test_image_bad_type() -> Result<()> {
         // Generate a temporary "firmware image" file.
-        let temp_file = fake_image_from_vector_table(&[
+        let temp_file = file_from_vector_table(&[
             INIT_STACK_PTR, // 0: Initial stack pointer
             RESET_VECTOR,   // 1: Reset
             0,              // 2
@@ -212,7 +263,7 @@ mod tests {
     #[test]
     fn test_image_bad_size() -> Result<()> {
         // Generate a temporary "firmware image" file.
-        let temp_file = fake_image_from_vector_table(&[
+        let temp_file = file_from_vector_table(&[
             INIT_STACK_PTR, // 0: Initial stack pointer
             RESET_VECTOR,   // 1: Reset
             0,              // 2
