@@ -570,8 +570,6 @@ impl Device {
             .read_response(ResponseTag::GenericResponse)
             .context("Reading generic response")?;
 
-        log::debug!("Read generic response: {response:?}");
-
         // Table 106. GenericResponse Parameters
         // "The parameter count field in the header is always set to 2, for status
         // code and command tag parameters."
