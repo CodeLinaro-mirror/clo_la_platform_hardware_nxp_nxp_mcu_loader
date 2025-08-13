@@ -98,10 +98,12 @@ impl EdgeWait for LineEventHandle {
     }
 }
 
+#[allow(dead_code)]
 fn poll_to_gpio_err(err: nix::errno::Errno) -> gpio_cdev::Error {
     gpio_cdev::Error::from(std::io::Error::other(err))
 }
 
+#[allow(dead_code)]
 fn irq_timeout_err() -> io::Error {
     io::Error::new(io::ErrorKind::TimedOut, "Timed out waiting for IRQ line")
 }
