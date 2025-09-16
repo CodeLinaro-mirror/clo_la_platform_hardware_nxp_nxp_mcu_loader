@@ -229,11 +229,12 @@ impl Device {
         Ok(())
     }
 
-    pub fn flash_erase_region(
+    pub fn flash_erase_region_until(
         &mut self,
         address: u32,
         byte_count: u32,
         memory_id: Option<u32>,
+        deadline: Instant,
     ) -> Result<()> {
         // TODO: check initialized
         const COMMAND: CommandTag = CommandTag::FlashEraseRegion;
@@ -244,10 +245,20 @@ impl Device {
         if let Some(memory_id) = memory_id {
             args.push(memory_id)
         }
-        self.send_command(COMMAND, &args)?;
+        self.send_command_until(COMMAND, &args, deadline)?;
 
         self.read_generic_response(COMMAND)?;
         Ok(())
+    }
+
+    pub fn flash_erase_region(
+        &mut self,
+        address: u32,
+        byte_count: u32,
+        memory_id: Option<u32>,
+    ) -> Result<()> {
+        let deadline = Instant::now() + Self::DEFAULT_TIMEOUT;
+        self.flash_erase_region_until(address, byte_count, memory_id, deadline)
     }
 
     /// Enables the IRQ notify function on the given port/pin tuple
@@ -353,12 +364,18 @@ impl Device {
         self.write(&buf).context("Writing ack")
     }
 
-    /// Reads an ACK packet from the device.
-    fn read_ack(&mut self) -> Result<()> {
-        let packet = self.read_sync_packet(2).context("Reading ACK")?;
+    /// Reads an ACK packet from the device with a deadline.
+    fn read_ack_until(&mut self, deadline: Instant) -> Result<()> {
+        let packet = self.read_sync_packet_until(2, deadline).context("Reading ACK")?;
         packet.check_packet_type(FramingPacketType::Ack)?;
         // TODO: Handle FramingPacketType::Nak (will require removing ? from previous line).
         Ok(())
+    }
+
+    /// Reads an ACK packet from the device.
+    fn read_ack(&mut self) -> Result<()> {
+        let deadline = Instant::now() + Self::DEFAULT_TIMEOUT;
+        self.read_ack_until(deadline)
     }
 
     /// Writes a ping packet to the device.
@@ -494,12 +511,18 @@ impl Device {
         self.write_framing_packet(FramingPacketType::Command, payload.as_slice())
     }
 
-    /// Sends a command and reads the ACK.
-    fn send_command(&mut self, tag: CommandTag, params: &[u32]) -> Result<()> {
+    /// Sends a command and reads the ACK, with a deadline.
+    fn send_command_until(&mut self, tag: CommandTag, params: &[u32], deadline: Instant) -> Result<()> {
         // TODO: This naming feels inconsistent
         let flags: u8 = 0;
         self.write_command_flags(tag, flags, params)?;
-        self.read_ack()
+        self.read_ack_until(deadline)
+    }
+
+    /// Sends a command and reads the ACK.
+    fn send_command(&mut self, tag: CommandTag, params: &[u32]) -> Result<()> {
+        let deadline = Instant::now() + Self::DEFAULT_TIMEOUT;
+        self.send_command_until(tag, params, deadline)
     }
 
     /// Sends a command, indicating a data phase, and reads the ACK.
