@@ -9,10 +9,8 @@ pub trait Nonblocking {
 impl Nonblocking for std::fs::File {
     fn get_nonblocking(&self) -> io::Result<bool> {
         use nix::fcntl::{fcntl, FcntlArg, OFlag};
-        use std::os::unix::io::AsRawFd;
 
-        let fd = self.as_raw_fd();
-        let raw_flags = fcntl(fd, FcntlArg::F_GETFL)?;
+        let raw_flags = fcntl(self, FcntlArg::F_GETFL)?;
         let flags = OFlag::from_bits_truncate(raw_flags);
 
         Ok(flags.contains(OFlag::O_NONBLOCK))
@@ -20,10 +18,8 @@ impl Nonblocking for std::fs::File {
 
     fn set_nonblocking(&self, nonblocking: bool) -> io::Result<()> {
         use nix::fcntl::{fcntl, FcntlArg, OFlag};
-        use std::os::unix::io::AsRawFd;
 
-        let fd = self.as_raw_fd();
-        let raw_flags = fcntl(fd, FcntlArg::F_GETFL)?;
+        let raw_flags = fcntl(self, FcntlArg::F_GETFL)?;
         let mut flags = OFlag::from_bits_truncate(raw_flags);
 
         if nonblocking {
@@ -32,7 +28,7 @@ impl Nonblocking for std::fs::File {
             flags.remove(OFlag::O_NONBLOCK);
         }
 
-        fcntl(fd, FcntlArg::F_SETFL(flags))?;
+        fcntl(self, FcntlArg::F_SETFL(flags))?;
         Ok(())
     }
 }
