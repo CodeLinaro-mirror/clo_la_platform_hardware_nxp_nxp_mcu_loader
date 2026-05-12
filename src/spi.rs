@@ -97,8 +97,23 @@ impl Transport for SpiTransport {
             thread::sleep(Duration::from_micros(50));
         }
 
-        let packet_type_buf = buf.get_mut(1..2).unwrap(); // length checked on entry
-        self.read(packet_type_buf, deadline)?;
+        // The RT5xx boot ROM seems to have a bug where it sometimes sends two start bytes
+        // before the rest of the packet instead of one. In practice, we can treat this as
+        // a harmless quirk, ignore it, and fetch the rest of the packet.
+        // If we're wrong, the packet checksum will be wrong and we'll detect it and throw
+        // an error later.
+        //
+        // This loop tries to fetch the second byte up to two times to look for a byte other
+        // than the start byte.
+        for _ in 0..2 {
+            let packet_type_buf = buf.get_mut(1..2).unwrap(); // length checked on entry
+            self.read(packet_type_buf, deadline)?;
+            if packet_type_buf[0] == START_BYTE {
+                log::warn!("Duplicate start byte, retrying once");
+            } else {
+                break;
+            }
+        }
 
         Ok(())
     }
