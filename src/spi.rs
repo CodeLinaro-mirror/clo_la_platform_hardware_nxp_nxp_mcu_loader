@@ -1,4 +1,4 @@
-use crate::protocol::START_BYTE;
+use crate::protocol::{FramingPacketType, START_BYTE};
 use crate::transport::Transport;
 use spidev::{SpiModeFlags, Spidev, SpidevOptions};
 use std::io;
@@ -10,6 +10,8 @@ use std::time::{Duration, Instant};
 const GPIO_CONSUMER_LABEL: &str = "nxp_mcu_loader";
 
 pub const DEFAULT_SPEED_HZ: u32 = 1_000_000; // 1 MHz
+
+const COMMAND_ACK: u8 = FramingPacketType::Ack as u8;
 
 // RT500RM 18.7.2.9.1 SPI In-System Programming - Introduction
 // "The application processor (namely, host) can use the feature nIRQ pin to improve the
@@ -85,6 +87,16 @@ impl Transport for SpiTransport {
                 START_BYTE => break,
                 0 => (),
                 0xFF => (),
+                COMMAND_ACK => {
+                    // The RT5xx boot ROM has a bug where it will sometimes start a packet
+                    // with an Ack, omitting the start byte. According to NXP, this should
+                    // interpreted as a valid Ack packet (SPSDK-1824). If we're wrong, the
+                    // checksum will be wrong and we'll detect it later anyway.
+                    log::warn!("Ack instead of start byte, proceeding");
+                    buf[0] = START_BYTE;
+                    buf[1] = COMMAND_ACK;
+                    return Ok(());
+                }
                 val => {
                     log::warn!("Unexpected start byte: 0x{:02X}", val);
                 }
